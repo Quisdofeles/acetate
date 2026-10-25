@@ -1,11 +1,11 @@
 # src/core
 
-This folder will hold the heart of Acetate:
+The document model: how an Acetate design is stored in memory. Plain JavaScript (ES modules) with no knowledge of the DOM, Electron or the file system.
 
-- **Document model**: the tree of frames, shapes, text and images that makes up a project.
-- **File format**: reading and writing `.acet` files (versioned JSON, with embedded assets deduped by SHA-256).
-- **Undo/redo**: the central place every document change goes through.
+- `index.js` is the entry point. Import from here.
+- `mutations.js` is the **only** code allowed to change a document. Undo/redo will wrap it.
+- Still to come here: the `.acet` file format (save/open) and undo/redo.
 
-There's no code here yet.
+The schema, rules and file layout are documented in the root `CLAUDE.md`.
 
-Rule: nothing in this folder may touch the DOM, `window`, `document` or any rendering code. The renderer reads from the model, and the model never knows how it's drawn. That keeps rendering swappable (HTML/SVG first, canvas or WebGL later).
+Rule: nothing in this folder may touch the DOM, `window`, `document`, Electron, Node built-ins or rendering code. The renderer reads from the model, and the model never knows how it's drawn. That keeps rendering swappable (HTML/SVG first, canvas or WebGL later).

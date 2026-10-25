@@ -51,10 +51,71 @@ Don't jump ahead. Build only what the current prompt asks for.
 src/main/       Electron main process. main.js creates the window; menu.js is a stub (default Electron menu is used for now).
 src/preload/    preload.js: the only bridge. Exposes window.acetate = { version }.
 src/renderer/   index.html, styles/tokens.css (all design values), styles/base.css, scripts/app.js.
-src/core/       Document model, file format, undo/redo. No code yet. Must never touch the DOM.
+src/core/       Document model (ES modules). Must never touch the DOM, Electron or the file system.
 assets/fonts/   Bundled brand fonts (once the brand kit exists).
 assets/icons/   App icons (empty; .gitkeep holds the folder).
+test/core/      node:test suites for src/core (outside src so they're never packaged).
 ```
+
+### src/core layout
+```
+index.js       Public entry point. Import core from here only. Mutations are exported as a namespace: `mutations.addNode(...)`.
+mutations.js   THE ONLY CODE THAT CHANGES A DOCUMENT. addNode, removeNode, moveNode, updateNode, duplicateNode,
+               addPage, removePage, updatePage, updateDocument. Each mutates in place and returns a plain record
+               of what changed (with old values / old position) so undo can invert it. Rejected calls leave the doc untouched.
+factory.js     createDocument, createPage, createNode(type, overrides), cloneNodeWithNewIds. Build new data; not mutations.
+query.js       Read-only: walk, walkDocument, findNode, findPage, locateNode, getParent, findContainer, isSelfOrDescendant, collectIds.
+validate.js    validateNode, validatePage, validateDocument, validateUpdate. Rejects anything not JSON-safe (NaN, Infinity, Map, functions).
+schema.js      FORMAT, FORMAT_VERSION, enums, per-type defaults. A type's defaults() keys ARE its property list.
+paint.js       createColor, createSolidPaint, COLORS.
+ids.js         createId() = crypto.randomUUID().
+errors.js      ModelError: thrown for every rule violation.
+package.json   {"type":"module"} so Node treats core as ESM while main/preload stay CommonJS.
+```
+
+### Module format
+- src/core is **ES modules** (`import`/`export`, `.js` files, explicit `./file.js` extensions). The renderer loads it with `<script type="module">` (verified working over file:// in the sandboxed renderer with Electron 45, including `crypto.randomUUID`). Node's test runner loads it natively.
+- A `{"type":"module"}` package.json in `src/core/` and `test/` scopes ESM to those folders. The root package.json has no `type`, so main.js and preload.js stay CommonJS (the sandboxed preload must be CommonJS).
+- Main process code that later needs core (e.g. saving) must use `await import()`, since CommonJS can't `require` ESM reliably.
+
+## Document model (formatVersion 1)
+Plain JSON-safe data only: no classes, functions, Maps or cycles. What's in memory is what gets saved.
+```
+Document  { format: "acetate", formatVersion: 1, id, name, createdAt, modifiedAt (ISO strings),
+            pages: Page[] (>= 1), assets: { [sha256hex]: ... } (empty for now), styles: {} }
+Page      { id, name, children: Node[] }
+Node base { id, type, name, x, y, width, height, rotation, opacity, visible, locked, blendMode, effects: [] }
+frame     + children, clipContent, fills, strokes, strokeWidth, strokeAlign, cornerRadius, layout: null
+group     + children
+rectangle + fills, strokes, strokeWidth, strokeAlign, cornerRadius
+ellipse   + fills, strokes, strokeWidth, strokeAlign
+text      + characters, fontFamily, fontSize, fontWeight, lineHeight, letterSpacing, textAlign, fills
+image     + assetHash (sha256 hex or null), fit: "fill" | "fit" | "crop"
+vector    + paths (string[]), fills, strokes, strokeWidth, strokeAlign
+Paint     { type: "solid", color: { r, g, b, a }, opacity, visible }   (other paint types later)
+Effect    { type: string, ...settings }   (any JSON-safe object; no effect types are built yet)
+```
+- **Units:** x/y/width/height/strokeWidth/cornerRadius/letterSpacing/fontSize in px. x/y are relative to the parent. rotation in degrees. opacity 0–1. **Colour channels r, g, b, a are 0–1 floats, not 0–255.** lineHeight is a multiplier of fontSize (1.2 = 120%). fontWeight 1–1000.
+- blendMode uses CSS mix-blend-mode names (`normal`, `multiply`, `screen`, …) so the HTML/SVG renderer can apply them directly.
+- strokeAlign: `inside` | `center` | `outside`. textAlign: `left` | `center` | `right` | `justify`.
+- Ids are UUIDs, unique across the whole document. Pages and nodes share one id space, so a "parent id" can be a page id or a container node id.
+- Every node must have exactly its type's properties. Unknown keys are rejected, so adding a property means adding it to the type's defaults in schema.js (and bumping formatVersion with a migration once files exist in the wild).
+- Defaults: frame 100×100 white fill, clips content. rectangle/ellipse 100×100 #D9D9D9. text "Text", Arial 16/400, line height 1.2, black. vector has a black 1px center stroke. group is 0×0.
+
+## Model rules (decided in prompt 02)
+- Only mutations.js changes documents. Query functions return live objects for speed; treat them as read-only.
+- addNode/addPage/updateNode copy their inputs in, so callers never hold a reference into the document.
+- moveNode `index` counts positions after the node is removed from its old place. x/y are not adjusted when reparenting yet. Keeping the visual position needs absolute transforms, which come with the canvas.
+- Moving a node into itself or its own descendant is rejected.
+- `children` can't be set through updateNode; use add/remove/move. `id` and `type` can never change.
+- Mutations don't touch `modifiedAt`; the save code (prompt 04) owns it.
+- Locked nodes aren't protected in the model. Locking is a UI rule, and undo needs to be able to change them.
+- Removing an image node doesn't remove its asset. Unused assets will be garbage-collected at save time.
+- Duplicate places the copy directly after the original in the same parent, with new ids throughout. Copies share assetHash.
+
+## Tests
+- `npm test` runs `node --test "test/**/*.test.js"`. Node's built-in runner only, with no test dependencies.
+- Test files: test/core/factory, query, mutations, json (round-trip and save-safety).
 
 ## How things work (learned in setup)
 - Run with `npm start`. Electron is pinned at ^45 in devDependencies (not dependencies), because electron-builder refuses to package when electron is a runtime dependency. The app ships no other npm packages.
@@ -68,3 +129,4 @@ assets/icons/   App icons (empty; .gitkeep holds the folder).
 
 ## Status log
 - 0.1.0 (Oct 25, 2026): project scaffolded, empty window opens. Shows "Acetate" and the version from the preload. Verified on Windows 11 with Electron 45: window opens, no console errors, Node not reachable from the page. Placeholder tokens in place. No document model yet.
+- Prompt 02 (Oct 25, 2026): document model in src/core (schema, factory, query, validate, mutations). 43 node:test tests pass. Core verified loading as an ES module in the sandboxed renderer. No UI changes. Not built yet: undo/redo, saving, effects.
