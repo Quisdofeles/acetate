@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!-- Offline app: only local files may load. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Acetate</title>
+    <link rel="stylesheet" href="styles/tokens.css" />
+    <link rel="stylesheet" href="styles/base.css" />
+    <script src="scripts/app.js" defer></script>
+  </head>
+  <body>
+    <main class="splash">
+      <h1 class="splash__title">Acetate</h1>
+      <p class="splash__version" id="app-version"></p>
+    </main>
+  </body>
+</html>

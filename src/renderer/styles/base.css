@@ -1,0 +1,46 @@
+/* Base styles. All values come from tokens.css. */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  font-size: var(--text-md);
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  /* Desktop app, not a web page: no accidental text selection on chrome. */
+  user-select: none;
+  overflow: hidden;
+}
+
+.splash {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+.splash__title {
+  margin: 0;
+  font-size: var(--text-display);
+  font-weight: var(--weight-bold);
+}
+
+.splash__version {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
