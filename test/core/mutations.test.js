@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createDocument, createPage, createNode, mutations, findNode, getParent, walk, walkDocument,
+  createDocument, createPage, createNode, findNode, getParent, walk, walkDocument,
   validateDocument, ModelError,
 } from '../../src/core/index.js';
+// Tests exercise mutations directly; app code goes through a DocumentSession.
+import * as mutations from '../../src/core/mutations.js';
 
 const { addNode, removeNode, moveNode, updateNode, duplicateNode, addPage, removePage, updatePage, updateDocument } = mutations;
 

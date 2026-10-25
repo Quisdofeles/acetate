@@ -1,6 +1,6 @@
 // Public entry point for the document model. Import from here, not from the
-// individual files. Mutations are namespaced so it's obvious at the call site
-// which calls change the document.
+// individual files. mutations.js is deliberately NOT exported: outside core,
+// documents change only through a DocumentSession, so undo/redo sees it all.
 
 export { ModelError } from './errors.js';
 export { createId } from './ids.js';
@@ -15,4 +15,4 @@ export {
   isSelfOrDescendant, collectIds,
 } from './query.js';
 export { createDocument, createPage, createNode, cloneNodeWithNewIds } from './factory.js';
-export * as mutations from './mutations.js';
+export { DocumentSession, createSession, HISTORY_LIMIT, SESSION_EVENTS } from './session.js';

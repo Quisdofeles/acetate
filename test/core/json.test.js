@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createDocument, createPage, createNode, mutations, findNode, validateDocument, NODE_TYPES, ModelError,
+  createDocument, createPage, createNode, findNode, validateDocument, NODE_TYPES, ModelError,
 } from '../../src/core/index.js';
+import * as mutations from '../../src/core/mutations.js';
 
 // A document using every node type, nesting, a second page and an effect.
 function richDocument() {

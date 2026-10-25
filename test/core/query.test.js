@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createDocument, createNode, mutations, walk, walkDocument, findNode, findPage, getParent,
+  createDocument, createNode, walk, walkDocument, findNode, findPage, getParent,
   locateNode, findContainer, isSelfOrDescendant, collectIds,
 } from '../../src/core/index.js';
+import * as mutations from '../../src/core/mutations.js';
 
 // page > frame > [group > [text], rect]
 function sample() {

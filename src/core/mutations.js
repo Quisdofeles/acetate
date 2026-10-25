@@ -2,10 +2,12 @@
 // MUTATIONS: the only code allowed to change a document.
 // --------------------------------------------------------------------------
 // Every function here changes `doc` in place and returns a plain record of
-// what changed, with enough detail to reverse it. Undo/redo (prompt 03) wraps
-// every export of this module, so:
+// what changed, with enough detail to reverse it. Only session.js (and
+// inverse.js, for undo/redo) may call these. Everything else goes through a
+// DocumentSession, which gets one method per export here. So:
 //   - Never change document data anywhere else, in core or outside it.
-//   - Every new kind of change gets a function here.
+//   - Every new kind of change gets a function here AND an inverse in
+//     inverse.js (a test fails if one is missing).
 //   - Validate everything before touching `doc`, so a rejected call leaves
 //     the document exactly as it was.
 //

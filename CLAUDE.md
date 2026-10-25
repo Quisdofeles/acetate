@@ -42,6 +42,7 @@ Don't jump ahead. Build only what the current prompt asks for.
 
 ## Working rules
 - Robert reviews every report. Be honest about what's unfinished, untested or uncertain.
+- **Ask when unclear.** If anything in a prompt is unclear, or you'd have to guess at something that changes how the app looks, feels or behaves for Robert, stop and ask before going ahead. Purely technical choices (naming, file structure, internal approach) you can decide yourself, but mention them in the report.
 - Don't make git commits unless asked. Robert commits himself.
 - Keep files small and well named. Comment the why, not the what.
 - At the end of every prompt, update this file with anything that changed.
@@ -59,10 +60,14 @@ test/core/      node:test suites for src/core (outside src so they're never pack
 
 ### src/core layout
 ```
-index.js       Public entry point. Import core from here only. Mutations are exported as a namespace: `mutations.addNode(...)`.
-mutations.js   THE ONLY CODE THAT CHANGES A DOCUMENT. addNode, removeNode, moveNode, updateNode, duplicateNode,
+index.js       Public entry point. Import core from here only. Does NOT export mutations.js.
+session.js     DocumentSession: holds one open document and is THE ONLY WAY TO CHANGE IT. Undo/redo, groups,
+               history limit (HISTORY_LIMIT), unsaved flag, events. See "Change history" below.
+inverse.js     How to reverse each mutation record (used by session.js for undo/redo).
+mutations.js   The low-level change functions: addNode, removeNode, moveNode, updateNode, duplicateNode,
                addPage, removePage, updatePage, updateDocument. Each mutates in place and returns a plain record
-               of what changed (with old values / old position) so undo can invert it. Rejected calls leave the doc untouched.
+               of what changed (with old values / old position). Rejected calls leave the doc untouched.
+               Only session.js and inverse.js may call these (tests too). A new mutation needs an inverse in inverse.js.
 factory.js     createDocument, createPage, createNode(type, overrides), cloneNodeWithNewIds. Build new data; not mutations.
 query.js       Read-only: walk, walkDocument, findNode, findPage, locateNode, getParent, findContainer, isSelfOrDescendant, collectIds.
 validate.js    validateNode, validatePage, validateDocument, validateUpdate. Rejects anything not JSON-safe (NaN, Infinity, Map, functions).
@@ -103,7 +108,7 @@ Effect    { type: string, ...settings }   (any JSON-safe object; no effect types
 - Defaults: frame 100×100 white fill, clips content. rectangle/ellipse 100×100 #D9D9D9. text "Text", Arial 16/400, line height 1.2, black. vector has a black 1px center stroke. group is 0×0.
 
 ## Model rules (decided in prompt 02)
-- Only mutations.js changes documents. Query functions return live objects for speed; treat them as read-only.
+- Only a DocumentSession changes documents (it calls mutations.js internally). Query functions return live objects for speed; treat them as read-only.
 - addNode/addPage/updateNode copy their inputs in, so callers never hold a reference into the document.
 - moveNode `index` counts positions after the node is removed from its old place. x/y are not adjusted when reparenting yet. Keeping the visual position needs absolute transforms, which come with the canvas.
 - Moving a node into itself or its own descendant is rejected.
@@ -113,9 +118,28 @@ Effect    { type: string, ...settings }   (any JSON-safe object; no effect types
 - Removing an image node doesn't remove its asset. Unused assets will be garbage-collected at save time.
 - Duplicate places the copy directly after the original in the same parent, with new ids throughout. Copies share assetHash.
 
+## Change history (prompt 03)
+- `const session = createSession(doc)` (or `new DocumentSession(doc, options)`). The session takes its own copy of the doc; read it via `session.document` (read-only by convention). From now on, **every change to a document goes through a session**: `session.addNode(...)`, `session.updateNode(...)` and so on, one method per mutation, generated automatically from mutations.js. Each returns a copy of the change record (e.g. `.nodeId` of a new node).
+- **How undo works:** each undo step is a list of change records. Undo reverses them newest-first; reversing a record runs the opposite mutation, which returns a record that reverses the reversal. Redo is the same operation run on that result. So undo restores the exact previous document (same ids, order, every property), and redo brings back the same ids too (a duplicate's copy keeps its ids).
+- **Groups:** `session.group('Label', () => { ...changes... })` makes everything inside one undo step. If the callback throws (a ModelError or any other error), everything it did is rolled back and the error re-thrown. The callback must be synchronous. For long actions like a drag: `beginGroup('Move')` at the start, changes during, `endGroup()` at the end, or `cancelGroup()` (e.g. Esc) to roll the whole group back. A single rejected change inside an open group does NOT cancel the group; the caller decides. Groups nest; only the outermost becomes a step. Undo/redo/markSaved throw while a group is open. Empty groups add no step.
+- A new change clears the redo stack (when its step is committed, so a cancelled group keeps redo). Changes that change nothing (setting a value to what it already is, moving to the same place) aren't recorded.
+- **History limit:** `HISTORY_LIMIT = 200` at the top of session.js. Override per session with `{ historyLimit }` (tests use Infinity). Oldest steps drop off.
+- **Unsaved flag:** `session.isDirty`. A new session is clean. Saving calls `session.markSaved()`. Undoing or redoing back to the saved point is clean again. Once the saved state can't be reached any more (new change after undoing past it, or its step dropped by the limit), the document stays dirty until saved. Changes inside an open group count as unsaved.
+- **Events:** `const off = session.on(event, fn)`.
+  - `change` `{ action: 'apply' | 'undo' | 'redo' | 'rollback', label, records, inGroup }`. 'apply' fires for every change, including each change inside a group (so a drag can redraw live). 'rollback' fires when a group is cancelled or fails.
+  - `history` `{ canUndo, canRedo, undoLabel, redoLabel }`, only when one of these changes.
+  - `dirty` `{ dirty }`, only when it flips.
+  - Listeners get copies. A throwing listener doesn't break the session or other listeners; the error goes to the `onListenerError` option (default: re-thrown on its own microtask).
+- `canUndo`, `canRedo`, `undoLabel`, `redoLabel`, `undoCount`, `redoCount` for menus. Labels are the mutation name (`updateNode`) or the group label; the UI will turn them into words like "Undo Move".
+- View state (selection, zoom, scroll) must never go through the session.
+
+## Notes for later (don't build yet)
+- **Image cleanup at save time must not delete images the undo history still needs.** If an image node is deleted and the file is then saved, undo must still be able to bring the image back. Saving (prompt 04) must keep any asset referenced by the document OR by records in the session's undo/redo stacks (removeNode/removePage records hold the removed nodes). The session will need a way to report which asset hashes its history references.
+- Keyboard shortcuts (Ctrl+Z undo, Ctrl+Shift+Z and Ctrl+Y redo) get wired up when the workspace exists, not before.
+
 ## Tests
 - `npm test` runs `node --test "test/**/*.test.js"`. Node's built-in runner only, with no test dependencies.
-- Test files: test/core/factory, query, mutations, json (round-trip and save-safety).
+- Test files: test/core/factory, query, mutations, json (round-trip and save-safety), session (undo/redo for every mutation, groups, limit, dirty flag, events, and a seeded stress test of 1000 random changes per seed, undone and redone fully).
 
 ## How things work (learned in setup)
 - Run with `npm start`. Electron is pinned at ^45 in devDependencies (not dependencies), because electron-builder refuses to package when electron is a runtime dependency. The app ships no other npm packages.
@@ -130,3 +154,4 @@ Effect    { type: string, ...settings }   (any JSON-safe object; no effect types
 ## Status log
 - 0.1.0 (Oct 25, 2026): project scaffolded, empty window opens. Shows "Acetate" and the version from the preload. Verified on Windows 11 with Electron 45: window opens, no console errors, Node not reachable from the page. Placeholder tokens in place. No document model yet.
 - Prompt 02 (Oct 25, 2026): document model in src/core (schema, factory, query, validate, mutations). 43 node:test tests pass. Core verified loading as an ES module in the sandboxed renderer. No UI changes. Not built yet: undo/redo, saving, effects.
+- Prompt 03 (Oct 25, 2026): change history. DocumentSession in src/core/session.js is now the only way to change a document (undo/redo, groups with rollback, 200-step limit, unsaved flag, events). mutations removed from the public core exports. 75 tests pass. No UI changes. Not built yet: saving, effects.
