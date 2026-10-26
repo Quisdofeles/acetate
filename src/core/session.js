@@ -46,7 +46,11 @@ export class DocumentSession {
   //   historyLimit     undo steps kept (default HISTORY_LIMIT; Infinity allowed)
   //   onListenerError  called with any error a listener throws (default: re-throw
   //                    it on its own microtask so it still surfaces as uncaught)
-  constructor(doc = createDocument(), { historyLimit = HISTORY_LIMIT, onListenerError = rethrowLater } = {}) {
+  //   startDirty       start with unsaved changes, e.g. work restored from a crash
+  //                    snapshot, which isn't what's in the file on disk
+  constructor(doc = createDocument(), {
+    historyLimit = HISTORY_LIMIT, onListenerError = rethrowLater, startDirty = false,
+  } = {}) {
     if (!(Number.isInteger(historyLimit) && historyLimit >= 0) && historyLimit !== Infinity) {
       throw new ModelError('historyLimit must be a whole number of 0 or more, or Infinity');
     }
@@ -55,6 +59,9 @@ export class DocumentSession {
     this.#doc = structuredClone(doc);
     this.#limit = historyLimit;
     this.#onListenerError = onListenerError;
+    // -1 is never a step id, so the saved state is unreachable until a save.
+    if (startDirty) this.#savedId = -1;
+    this.#lastDirty = this.isDirty;
     this.#lastHistory = this.#historyKey();
   }
 

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fileIo from '../../src/main/file-io.js';
 
-const { writeFileAtomic, readTextFile, FileIoError } = fileIo;
+const { writeFileAtomic, readTextFile, cleanupStaleTempFiles, FileIoError, TEMP_FILE_PATTERN } = fileIo;
 
 let dir;
 beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'acetate-io-')); });
@@ -109,4 +109,57 @@ test('saving into a folder that no longer exists fails clearly', async () => {
 
 test('readTextFile reports a missing file clearly', async () => {
   await assert.rejects(readTextFile(path.join(dir, 'nope.acet')), /couldn't be found/);
+});
+
+// ---- Stale temp cleanup ------------------------------------------------------
+
+const HOUR = 60 * 60 * 1000;
+
+async function makeFile(name, ageMs) {
+  const filePath = path.join(dir, name);
+  await fs.writeFile(filePath, 'x');
+  const when = new Date(Date.now() - ageMs);
+  await fs.utimes(filePath, when, when);
+  return filePath;
+}
+
+test('the temp files writeFileAtomic creates match the cleanup pattern', async () => {
+  const target = path.join(dir, 'Poster.acet');
+  let seen = null;
+  const fsImpl = { ...fs, rename: async (from, to) => { seen = path.basename(from); return fs.rename(from, to); } };
+  await writeFileAtomic(target, 'x', { fsImpl });
+  assert.match(seen, TEMP_FILE_PATTERN);
+});
+
+test('cleanup deletes only old files exactly matching Acetate\'s temp pattern', async () => {
+  const doomed = [
+    '.Poster.acet.0123456789ab.acetate-tmp',
+    '.settings.json.abcdef012345.acetate-tmp',
+  ];
+  const kept = [
+    'Poster.acet', // the real file
+    'Poster.acet.0123456789ab.acetate-tmp', // no leading dot
+    // Uppercase hex. (A different base name: Windows file names ignore case,
+    // so this would otherwise be the same file as the lowercase one above.)
+    '.Other.acet.0123456789AB.acetate-tmp',
+    '.Poster.acet.0123456789a.acetate-tmp', // 11 hex chars
+    '.Poster.acet.0123456789abc.acetate-tmp', // 13 hex chars
+    '.Poster.acet.0123456789ab.tmp', // someone else's .tmp
+    '.Poster.acet.0123456789ab.acetate-tmp.bak',
+    'notes.txt',
+    '.hidden',
+  ];
+  for (const name of [...doomed, ...kept]) await makeFile(name, 2 * HOUR);
+  const fresh = '.Poster.acet.ffffffffffff.acetate-tmp';
+  await makeFile(fresh, 10 * 60 * 1000); // 10 minutes old: a save may be in progress
+  await fs.mkdir(path.join(dir, '.Folder.acet.0123456789ab.acetate-tmp')); // a folder, not a file
+
+  const deleted = await cleanupStaleTempFiles(dir);
+  assert.deepEqual(deleted.sort(), [...doomed].sort());
+  const remaining = (await fs.readdir(dir)).sort();
+  assert.deepEqual(remaining, [...kept, fresh, '.Folder.acet.0123456789ab.acetate-tmp'].sort());
+});
+
+test('cleanup never throws, even for a missing folder', async () => {
+  assert.deepEqual(await cleanupStaleTempFiles(path.join(dir, 'nope')), []);
 });

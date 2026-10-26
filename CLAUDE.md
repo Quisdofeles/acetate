@@ -12,8 +12,8 @@ Acetate is a HALFWIT Studios desktop design app by Robert Book. It replaces Figm
 - Packaging later with electron-builder (NSIS installer for Windows).
 
 ## Build order (agreed Oct 25, 2026)
-1. Foundations: document model, .acet save/open, undo/redo, window shell.  <-- CURRENT PHASE
-2. Launcher: recent files, new project, glass folder-card look. This builds the reusable UI kit.
+1. Foundations: document model, .acet save/open, undo/redo, window shell, app data, recent files, session restore, crash recovery.  ✅ COMPLETE (prompts 01–05, Oct 25, 2026)
+2. Launcher: recent files, new project, glass folder-card look. This builds the reusable UI kit.  <-- NEXT (prompts 06–08)
 3. Design workspace: canvas, layers panel, properties panel, core tools (frames, shapes, text, images). Graphic design only.
 4. Decision point: prototyping and web features in or out.
 5. Effects editors: glass, dither and more, each in its own window.
@@ -50,19 +50,34 @@ Don't jump ahead. Build only what the current prompt asks for.
 ## Project layout
 ```
 src/main/       Electron main process (CommonJS).
-                  main.js     window, close guard, Ctrl+Y, guarded reload
-                  menu.js     application menu (File/Edit/View/Debug); items send commands to the page
-                  ipc.js      IPC handlers behind the preload API: dialogs, file tokens, read/write, window state
-                  file-io.js  writeFileAtomic + readTextFile (plain Node, no Electron, unit-tested)
+                  main.js            lifecycle, single instance, window (restored bounds), close guard, Ctrl+Y,
+                                     guarded reload, flush-before-quit
+                  menu.js            application menu (File incl. Open Recent / Edit / View / Debug); items send commands to the page
+                  ipc.js             IPC handlers behind the preload API: dialogs, file tokens, read/write, window state,
+                                     settings, recent files, recovery snapshots, startup (recovery prompt + restore)
+                  file-io.js         writeFileAtomic, readTextFile, cleanupStaleTempFiles, fileExists
+                  json-store.js      versioned JSON file in app data with corrupt-file backup (used by the three stores below)
+                  settings.js        SettingsStore (settings.json)
+                  recent-files.js    RecentFiles (recent-files.json)
+                  app-state.js       AppStateStore (app-state.json: window bounds + lastSession), fitWindowBounds
+                  recovery.js        RecoveryStore (Recovery/ snapshots)
+                  session-tracker.js which file is open -> recent files + lastSession
+                  startup.js         planStartup: what opens at launch (pure)
+                  paths.js           samePath (case-insensitive on Windows), acetFileFromArgv
+                  logger.js          Logger (rotating log file), RateLimiter, path scrubbing; `log` = the app-wide instance
+                Everything except main.js, menu.js and ipc.js is plain Node (no Electron) and unit-tested.
 src/preload/    preload.js: the only bridge. Exposes window.acetate (see "Preload API").
 src/renderer/   index.html, styles/ (tokens.css, base.css, debug.css TEMPORARY), scripts/ (ES modules):
-                  app.js                  entry; routes menu commands
-                  document-controller.js  owns the DocumentSession + New/Open/Save/Save As/Undo/Redo/close flow, window title
+                  app.js                  entry; loads settings, routes menu commands, runs startup
+                  document-controller.js  owns the DocumentSession + startup/New/Open/Open Recent/Save/Save As/Undo/Redo/close, window title
+                  recovery-snapshots.js   crash-recovery snapshots while there are unsaved changes (quick first one, then debounced)
+                  log-bridge.js           forwards the page's console.warn/error and uncaught errors to the log file
                   debug-readout.js        TEMPORARY debug readout + "Add test shape"
+                package.json {"type":"module"} so Node's test runner can load renderer modules (the browser ignores it).
 src/core/       Document model + .acet format (ES modules). Must never touch the DOM, Electron or the file system.
 assets/fonts/   Bundled brand fonts (once the brand kit exists).
 assets/icons/   App icons (empty; .gitkeep holds the folder).
-test/core/      node:test suites for src/core. test/main/ for src/main/file-io.js. (Outside src so they're never packaged.)
+test/core/      node:test suites for src/core. test/main/ for the plain-Node main modules and recovery timing. (Outside src so they're never packaged.)
 .gitattributes  `* text=auto eol=lf`: LF line endings on every machine, so Git stops warning about LF/CRLF.
 ```
 
@@ -90,7 +105,7 @@ package.json   {"type":"module"} so Node treats core as ESM while main/preload s
 
 ### Module format
 - src/core is **ES modules** (`import`/`export`, `.js` files, explicit `./file.js` extensions). The renderer loads it with `<script type="module">` (verified working over file:// in the sandboxed renderer with Electron 45, including `crypto.randomUUID`). Node's test runner loads it natively.
-- A `{"type":"module"}` package.json in `src/core/` and `test/` scopes ESM to those folders. The root package.json has no `type`, so main.js and preload.js stay CommonJS (the sandboxed preload must be CommonJS).
+- A `{"type":"module"}` package.json in `src/core/`, `src/renderer/` and `test/` scopes ESM to those folders. The root package.json has no `type`, so main.js and preload.js stay CommonJS (the sandboxed preload must be CommonJS).
 - Main process code that needs core must use `await import()`, since CommonJS can't `require` ESM reliably. (Currently main never needs core: serializing and parsing happen in the renderer, and main only moves text to and from disk.)
 
 ## Document model (formatVersion 1)
@@ -136,7 +151,7 @@ Effect    { type: string, ...settings }   (any JSON-safe object; no effect types
 - **Groups:** `session.group('Label', () => { ...changes... })` makes everything inside one undo step. If the callback throws (a ModelError or any other error), everything it did is rolled back and the error re-thrown. The callback must be synchronous. For long actions like a drag: `beginGroup('Move')` at the start, changes during, `endGroup()` at the end, or `cancelGroup()` (e.g. Esc) to roll the whole group back. A single rejected change inside an open group does NOT cancel the group; the caller decides. Groups nest; only the outermost becomes a step. Undo/redo/markSaved throw while a group is open. Empty groups add no step.
 - A new change clears the redo stack (when its step is committed, so a cancelled group keeps redo). Changes that change nothing (setting a value to what it already is, moving to the same place) aren't recorded.
 - **History limit:** `HISTORY_LIMIT = 200` at the top of session.js. Override per session with `{ historyLimit }` (tests use Infinity). Oldest steps drop off.
-- **Unsaved flag:** `session.isDirty`. A new session is clean. Saving reads `session.historyPosition` before serializing and calls `session.markSaved({ position, savedAt, name })` after the write succeeds, so edits made during the write still count as unsaved. markSaved sets `modifiedAt` and `name` directly, outside the undo history (they describe the file, not the design), and fires a `saved` event. Undoing or redoing back to the saved point is clean again. Once the saved state can't be reached any more (new change after undoing past it, or its step dropped by the limit), the document stays dirty until saved. Changes inside an open group count as unsaved.
+- **Unsaved flag:** `session.isDirty`. A new session is clean (unless created with `{ startDirty: true }`, used for work restored from a crash snapshot). Saving reads `session.historyPosition` before serializing and calls `session.markSaved({ position, savedAt, name })` after the write succeeds, so edits made during the write still count as unsaved. markSaved sets `modifiedAt` and `name` directly, outside the undo history (they describe the file, not the design), and fires a `saved` event. Undoing or redoing back to the saved point is clean again. Once the saved state can't be reached any more (new change after undoing past it, or its step dropped by the limit), the document stays dirty until saved. Changes inside an open group count as unsaved.
 - **Events:** `const off = session.on(event, fn)`.
   - `change` `{ action: 'apply' | 'undo' | 'redo' | 'rollback', label, records, inGroup }`. 'apply' fires for every change, including each change inside a group (so a drag can redraw live). 'rollback' fires when a group is cancelled or fails.
   - `history` `{ canUndo, canRedo, undoLabel, redoLabel }`, only when one of these changes.
@@ -167,7 +182,7 @@ Effect    { type: string, ...settings }   (any JSON-safe object; no effect types
 
 ## Saving and opening (prompt 04)
 - Serializing and parsing happen in the renderer (`document-controller.js`), and main only moves text to and from disk.
-- **Safe save** (`writeFileAtomic` in src/main/file-io.js): write the whole file to `.<name>.acet.<random>.tmp` in the same folder, flush it to disk (fsync), then rename it over the real file. The rename is an atomic replace on the same drive, so a crash leaves either the old file or the new one, never half of one. On any failure the temp file is deleted and the original is untouched. (A hard crash mid-write could leave a stray `.tmp` beside the file, but the .acet itself is always intact.)
+- **Safe save** (`writeFileAtomic` in src/main/file-io.js): write the whole file to `.<name>.<12 hex chars>.acetate-tmp` in the same folder, flush it to disk (fsync), then rename it over the real file. The rename is an atomic replace on the same drive, so a crash leaves either the old file or the new one, never half of one. On any failure the temp file is deleted and the original is untouched. A hard crash mid-write can leave a stray temp file; see "Stale temp cleanup". The same helper writes settings, recent files, app state and recovery snapshots.
 - **Google Drive-safe:** if the rename fails with EBUSY/EPERM/EACCES (Drive, antivirus or the indexer briefly holding the file), it retries 6 times with a growing wait (150 ms, 300 ms, … about 3 s total), then gives up with "…is locked or read-only… Google Drive does this briefly while syncing. Wait a moment and try again." Never assume OneDrive.
 - Dialogs filter to `.acet` and start in the user's Documents folder. Save As adds `.acet` if it's missing.
 - Save on a never-saved document acts as Save As. File commands ignore new commands while one is in progress (dialogs are open).
@@ -180,19 +195,112 @@ version                                   app version string
 files.open()                              Open dialog + read -> { canceled } | { ok, token, fileName, content } | { ok: false, fileName, error }
 files.chooseSavePath(suggestedName)       Save As dialog     -> { canceled } | { ok, token, fileName }
 files.write(token, content)               safe write          -> { ok: true } | { ok: false, error }
+recent.list()                             -> [{ id, name, lastOpenedAt, missing }] newest first (no paths)
+recent.open(id)                           -> like files.open, or { canceled } if missing (main offers "Remove from Recent")
+recent.remove(id) / recent.clear()
+recent.onChange(cb) -> unsubscribe
+settings.get()                            -> settings object
+settings.update(partial)                  -> { ok, settings } | { ok: false, error }   (validated in main)
+settings.onChange(cb) -> unsubscribe      cb(settings)
+recovery.write(content, fileToken)        write this window's crash snapshot (.acet text)
+recovery.discard()                        delete this window's snapshot
+recovery.adopt(snapshotId)                after restoring a snapshot at startup, it becomes this window's snapshot
+startup.begin()                           once per launch -> { items: [{ kind, token, fileName, content, snapshotId? }], missing, notOpened }
+log.report(level, message, stack)         add a line to the log file (info | warn | error); rate-limited in main; never throws
 dialogs.confirmUnsaved(fileName)          "Save changes to X?" -> 'save' | 'dontSave' | 'cancel'
+dialogs.showMessage({ type, title, message, detail })   type: info | warning | error
 dialogs.showError({ title, message, detail })
-window.setDocumentState({ dirty, canUndo, canRedo })   main uses it for Undo/Redo greying and the close prompt
+window.setDocumentState({ dirty, canUndo, canRedo, fileToken })   Undo/Redo greying, close prompt, which file is open
 window.close()                            close without asking again (after the page confirmed)
-onCommand(callback) -> unsubscribe        menu commands: new, open, save, saveAs, undo, redo, debugAddShape, close-requested
+onCommand(cb(command, payload)) -> unsubscribe   new, open, open-recent {id}, open-file {read result}, save, saveAs,
+                                          undo, redo, debugAddShape, close-requested
 ```
 Errors come back as `{ ok: false, error }` values, not rejected promises (Electron mangles rejected IPC errors).
 
+## App data (prompt 05)
+Everything lives in Electron's userData folder, `%APPDATA%\Acetate` (named from `productName`). Never in the user's documents or project folders.
+```
+%APPDATA%\Acetate\
+  settings.json        { settingsVersion, ...settings }
+  recent-files.json    { recentVersion, entries: [{ id, path, name, lastOpenedAt }] }
+  app-state.json       { stateVersion, window: { x, y, width, height, maximized }, lastSession: { files: [{ path }], activeIndex } }
+  Recovery\<uuid>.json crash-recovery snapshots (only exist while there's unsaved work, or after a crash)
+  logs\acetate.log     the log file (+ acetate.1.log, acetate.2.log); see "Log file"
+  *.corrupt-<time>.json backups of any of the above that were unreadable
+  (plus Electron/Chromium's own folders: Cache, GPUCache, Local Storage, …)
+```
+- All three JSON files go through `JsonStore` (json-store.js): written with writeFileAtomic, queued in order, flushed before quit. **A corrupt file never stops Acetate:** it's renamed to `<name>.corrupt-<ISO time>.json`, defaults are used and a fresh file is written. Missing or invalid individual values fall back to their defaults (no backup needed). A file from a newer version is read as far as possible but not overwritten. Each has a version number and a `MIGRATIONS` hook (n → n+1), empty for now.
+
+## Settings (prompt 05)
+Stored only. There's no settings screen yet, and theme and reduceMotion aren't applied to the UI yet.
+| key | values | default |
+|---|---|---|
+| theme | "system" \| "light" \| "dark" | "system" |
+| reduceMotion | "system" \| "on" \| "off" | "system" |
+| dotGridReactions | boolean | true |
+| recoveryIntervalSeconds | integer 5–3600 | 30 |
+| recentFilesLimit | integer 0–50 | 15 |
+| startupBehavior | "restoreSession" \| "launcher" | "restoreSession" |
+- Read and changed only in main (`SettingsStore`). The page reads via `settings.get()`, requests changes via `settings.update()` (unknown keys or invalid values are rejected), and hears `settings.onChange`. Unknown keys in the file are dropped.
+
+## Recent files (prompt 05)
+- Opening or saving a file moves it to the top (one entry per file, compared case-insensitively on Windows; the id stays the same). Capped at `recentFilesLimit`; lowering the limit trims the list. Also added to Windows' own recent documents (`app.addRecentDocument`); Clear Recent clears that too. (Jump-list entries need the .acet file type registered, which comes with packaging.)
+- Main keeps paths. The page gets `{ id, name, lastOpenedAt, missing }` and opens by id.
+- **Missing files are never removed automatically.** They're flagged `missing` (checked when the menu is rebuilt, including whenever the window gets focus) and shown greyed as "Name.acet (not found)" in Open Recent. Opening one says "Couldn't find X… moved, renamed or deleted, or on a drive that isn't connected" with **Remove from Recent** / **Keep in List**.
+- File → **Open Recent** submenu (newest first, "No Recent Files" when empty) + **Clear Recent**.
+
+## Window memory (prompt 05)
+- Size, position and maximised state are saved to app-state.json (debounced 500 ms on move/resize/maximise, and on close). The un-maximised size is saved (`getNormalBounds`), so un-maximising after a relaunch goes back to the right size.
+- On launch, `fitWindowBounds` checks that at least 100 px of the title bar is on some screen's work area. If not (monitor unplugged), the window opens centred on the main screen at the default size (1440×900, shrunk to fit). Sizes are never below the 1024×640 minimum.
+- **Gotcha:** at fractional display scaling (125% on Robert's machine), Electron creates windows a few px off the requested size, so a restored window grew by 5–7 px every launch. `applySavedBounds` in main.js nudges the window by the measured error after creation. Verified stable across relaunches.
+
+## Session restore (prompt 05)
+- `lastSession` (in app-state.json) lists the open files, in order, plus which was active. It's a list even though there's one document per window today; tabs (prompt 09) will restore every entry.
+- Updated by `SessionTracker` whenever a file is opened (including from Recent or recovery), saved (including Save As), or closed (New replaces it), and again on quit. Windows closing as part of quitting don't count as files being closed, so they reopen next time. Untitled, never-saved documents are never in the session (only crash recovery brings those back).
+- At launch, main captures lastSession before any window exists. The page then calls `startup.begin()` (once per launch; a reload gets an empty plan). Main offers crash recovery first, then `planStartup` decides what opens:
+  1. recovered snapshots (if Restore was chosen), newest first;
+  2. a file passed on the command line, or else (with `startupBehavior: "restoreSession"`) the last session's files, active first. `"launcher"` restores nothing (for now that means an empty Untitled document; the launcher screen comes in prompt 07).
+  A file covered by a recovery snapshot is never opened again from disk. Missing files are skipped, and the page shows **one** message listing everything that couldn't be opened. The rest still open.
+- **One document per window until tabs:** only the first planned item opens. Any others are listed in an info message ("Acetate shows one document at a time for now"); saved files are in Open Recent, and unrestored snapshots stay on disk and are offered again next launch. With one window this can't really happen yet. It exists so the data model is right for tabs.
+
+## Crash recovery (prompt 05)
+- **Recovery snapshots, not autosave.** The user's .acet file is never written unless they save.
+- **Timing** (`RecoverySnapshots`, renderer):
+  - When the document goes from saved (clean) to unsaved, the **first** snapshot is written `FIRST_SNAPSHOT_DELAY_MS` (**5 s**, constant at the top of recovery-snapshots.js) after that first change. Further edits don't push it back. So an early crash still has something to restore (Revisions 01).
+  - After that: `recoveryIntervalSeconds` after the last change (debounced), and at least every 5 × the interval during long unbroken editing.
+  - Once the document is clean again (saved, or undone to the saved point), the next edit starts over with a quick 5 s first snapshot. A restored document (`startDirty`) already has a snapshot on disk, so it uses the normal interval. The snapshot is `serializeSession` output (so it includes images the undo history needs), sent to main, and written to `Recovery\<window's uuid>.json` as `{ recoveryVersion, writtenAt, originalPath, fileName, file: <the .acet JSON> }`. Main adds the original path from the window's file token; the page never sees it.
+- Writing never blocks or interrupts the user: serializing is quick, the write is async in main, and a failure is logged and retried 30 s later. Recovery events (snapshot written, failed, found at launch, Restore/Discard chosen, restored, discarded) all go to the log file.
+- The snapshot is deleted when the document has no unsaved changes any more (saved, or undone back to the saved point), when the document is replaced (Don't Save then New/Open), when Reload is confirmed, and when the window closes cleanly. Writes and deletes for one snapshot are queued, so a late write can't resurrect a deleted snapshot. A crashed page's snapshot is kept.
+- **So a snapshot existing at launch means Acetate didn't close properly.** Main shows "Acetate didn't close properly. Restore your unsaved work?" listing each one (name and time), with **Restore** / **Discard** (Esc = Restore, so work is never thrown away by accident). Restore opens it as an unsaved document (`startDirty`), named after its original file if it had one, with a token for that path, so the next Save goes straight to the original file. That snapshot becomes the window's snapshot (`recovery.adopt`). Discard deletes all snapshots, then the session restores normally.
+- Unreadable snapshots are renamed `<id>.corrupt-<time>.json` (kept, not offered). Snapshot ids must be UUIDs, so a bad id can never point outside the Recovery folder.
+
+## Stale temp cleanup (prompt 05)
+- `cleanupStaleTempFiles(dir)` deletes files in that one folder (no subfolders) that are **older than an hour** and match exactly `^\..+\.[0-9a-f]{12}\.acetate-tmp$`: Acetate's own temp-file name. Nothing else is ever touched, and it never throws.
+- Runs after every successful save, on the project's folder, and at launch on the app data and Recovery folders.
+
+## Single instance (prompt 05)
+- `app.requestSingleInstanceLock()`: launching Acetate again just focuses the existing window (restoring it if minimised) and the second process exits (~0.1 s in testing).
+- If the second launch was given an `.acet` path (ready for double-click opening once packaging registers the file type), main reads it and sends `open-file` to the page, which does the usual "Save changes?" check and opens it. At first launch, a file on the command line opens instead of the last session.
+
+## Log file (Revisions 01)
+- **Location:** `%APPDATA%\Acetate\logs\acetate.log`. **Help → Open Log Folder** opens the `logs` folder in File Explorer (`shell.openPath`).
+- **Rotation:** when the next line would take acetate.log past ~1 MB, it's rotated: acetate.log → acetate.1.log → acetate.2.log, and the old .2 is deleted. So at most 3 files, ~3 MB. The current size is read from disk on first write, so the cap holds across launches.
+- **Line format:** `2026-10-25T12:00:00.000Z WARN  [main] message`, with ISO UTC timestamp, level (INFO / WARN / ERROR), source (`main` or `page`) and message. Stack traces and multi-line messages follow on lines indented by 4 spaces.
+- **What's logged:**
+  - launch, with app version, Electron version, OS and architecture (`Acetate 0.1.0 starting (Electron 45.0.0, Windows_NT 10.0.26300 x64)`), and "Quit cleanly" at the end of a clean quit (so a missing one means a crash);
+  - every `console.warn` / `console.error` in main (main.js routes them into the log, so modules just use console), plus uncaught exceptions (monitor only, so Electron's default handling is unchanged) and unhandled rejections;
+  - every warning and error from the page, via `log-bridge.js` → `acetate.log.report` → main. **Rate-limited per window: 20 messages per 10 s**; the rest are dropped, and a "N more page message(s) were dropped" line is written when the window ends;
+  - saves ("Saved X") and save failures with the error code, read/open failures, which document is open (file name), Drive-lock retries (`"X" is locked (EBUSY); retry 2 in 300 ms`, via `fileIoEvents` in file-io.js), the page process crashing or hanging;
+  - recovery events (see Crash recovery), and corrupt app-data files being reset.
+- **Never logged:** document content. For files, only the file name, never the folder or full path. As a safety net, the logger scrubs every line: any drive or UNC path ending in `.acet` / `.acetate-tmp` becomes just the file name, the app's own folder becomes `<app>` (keeps stack traces short), and the user's home folder becomes `~`. Don't log `FileFormatError.detail` or JSON parse error messages from document or snapshot text: they quote file content.
+- **Never crashes or slows the app:** writes are async and queued (at most 500 pending lines; beyond that, lines are dropped), every failure is swallowed silently, and the logger never calls console itself. Lines logged before the logger is configured (very early startup) are held and written once it is. Only the instance holding the single-instance lock writes the log.
+
 ## Menu and shortcuts
-- **File:** New (Ctrl+N), Open… (Ctrl+O), Save (Ctrl+S), Save As… (Ctrl+Shift+S), Exit.
+- **File:** New (Ctrl+N), Open… (Ctrl+O), Open Recent ▸ (files…, Clear Recent), Save (Ctrl+S), Save As… (Ctrl+Shift+S), Exit.
 - **Edit:** Undo (Ctrl+Z), Redo (Ctrl+Shift+Z; also Ctrl+Y, caught in main.js `before-input-event` because a Windows menu item can only show one accelerator). Greyed out when unavailable.
 - **View:** Reload (Ctrl+R, asks first if there are unsaved changes), Toggle DevTools (Ctrl+Shift+I).
 - **Debug (TEMPORARY):** Add test shape.
+- **Help:** Open Log Folder.
 - Menu items don't do the work; they send a command to the page, which owns the session. When text inputs exist, Ctrl+Z inside a text field will need to go to the field instead of the document.
 - **Window title:** `Acetate — Untitled` / `Acetate — Poster.acet`, with a `• ` at the very front when there are unsaved changes (`• Acetate — Poster.acet`, Robert's choice). Set via `document.title`; Electron mirrors it to the window.
 - **Closing with unsaved changes:** main's `close` handler sees `dirty` (pushed by the page) and asks the page, which shows "Save changes to X?" (Save / Don't Save / Cancel), saves if asked, then calls `window.close()`. New and Open use the same prompt. A clean window closes immediately, and a crashed page never blocks closing.
@@ -202,14 +310,17 @@ Errors come back as `{ ok: false, error }` values, not rejected promises (Electr
 - All marked `TEMPORARY` in code. **Remove them all when the real workspace UI arrives.**
 
 ## Notes for later (don't build yet)
-- Image cleanup vs undo history: done in prompt 04 (see ".acet file format").
+- **The launcher will be a permanent "home" tab,** always first in the tab bar and one click away. It only shows on its own when nothing is open (first launch, or every file closed), or when `startupBehavior` is `"launcher"`.
+- Tabs (prompt 09) must restore every lastSession entry and every recovered snapshot (the plan already lists them all), and set lastSession.activeIndex on switching.
 - Keyboard shortcuts are wired through the menu for now. Revisit when the workspace exists (text fields, tool shortcuts).
-- No recent files, autosave or settings yet (prompt 05). No file associations (packaging).
+- File associations (double-click an .acet) and jump lists come with packaging (electron-builder); the single-instance file hand-off is already in place.
+- theme and reduceMotion settings are stored but not applied yet; apply them when there's a settings screen.
 
 ## Tests
 - `npm test` runs `node --test "test/**/*.test.js"`. Node's built-in runner only, with no test dependencies.
-- Test files: test/core/factory, query, mutations, json (round-trip and save-safety), session (undo/redo for every mutation, groups, limit, dirty flag, events, and a seeded stress test of 1000 random changes per seed, undone and redone fully), file-format (round trip, asset dedupe, image cleanup vs history, corrupt/wrong/missing/newer files). test/main/file-io (atomic write in a temp folder, lock retry, no leftover temp files, clear errors).
-- The Electron parts (menu, dialogs, IPC, title) aren't unit-tested. They were checked by driving the real app with scripted dialog answers (see the status log).
+- Test files: test/core/factory, query, mutations, json (round-trip and save-safety), session (undo/redo for every mutation, groups, limit, dirty flag, events, and a seeded stress test of 1000 random changes per seed, undone and redone fully), file-format (round trip, asset dedupe, image cleanup vs history, corrupt/wrong/missing/newer files). test/main/file-io (atomic write, lock retry, no leftover temp files, clear errors, stale temp cleanup pattern), settings (defaults, filling, corrupt backup, migration hook, newer version, update validation), recent-files (order, dedupe, limit, missing flag, clear, persistence), app-state (persistence, fitWindowBounds), session-restore (SessionTracker on open/save/close/quit, planStartup incl. missing files, launcher mode, recovery dedupe), recovery (RecoveryStore + the renderer's RecoverySnapshots timing with mock timers: quick 5 s first snapshot, then the normal interval and 5× cap, deleted after save/discard/undo-to-clean, found next launch, retry on failure), logger (line format, stack traces, path scrubbing, rotation and the 3-file cap, size picked up after restart, write failures swallowed, page rate limit incl. a 10,000-error flood).
+- Test temp folders go in the OS temp dir via test/main/helpers.js.
+- The Electron glue (main.js, menu.js, ipc.js, dialogs, title) isn't unit-tested. It's checked by driving the real app with scripted native dialogs (see the status log).
 
 ## How things work (learned in setup)
 - Run with `npm start`. Electron is pinned at ^45 in devDependencies (not dependencies), because electron-builder refuses to package when electron is a runtime dependency. The app ships no other npm packages.
@@ -226,3 +337,5 @@ Errors come back as `{ ok: false, error }` values, not rejected promises (Electr
 - Prompt 02 (Oct 25, 2026): document model in src/core (schema, factory, query, validate, mutations). 43 node:test tests pass. Core verified loading as an ES module in the sandboxed renderer. No UI changes. Not built yet: undo/redo, saving, effects.
 - Prompt 03 (Oct 25, 2026): change history. DocumentSession in src/core/session.js is now the only way to change a document (undo/redo, groups with rollback, 200-step limit, unsaved flag, events). mutations removed from the public core exports. 75 tests pass. No UI changes. Not built yet: saving, effects.
 - Prompt 04 (Oct 25, 2026): save and open .acet files. File format + image cleanup in core, safe atomic writes with Drive lock retry in main, token-based preload file API, real menu (File/Edit/View + TEMPORARY Debug), title with unsaved dot, unsaved-changes prompt on close/New/Open, TEMPORARY debug readout, .gitattributes. 100 tests pass. Checked by driving the real app (real menus, IPC, renderer and disk writes; only native dialogs scripted): add shapes, save, undo/redo, Ctrl+Y, New with Cancel/Don't Save, reopen, close with Cancel and Save, and opening damaged, newer-version and non-Acetate files. Not yet checked with real native dialogs by a person.
+- Prompt 05 (Oct 25, 2026): app data, settings, recent files (Open Recent / Clear Recent, missing flagged), window memory (with a fix for size drift at 125% scaling), session restore, crash recovery snapshots + restore prompt, stale temp cleanup (temp suffix changed to `.acetate-tmp`), single instance with file hand-off. 156 tests pass. Checked by driving the real app across 7 launches sharing one scratch app-data folder (native dialogs and menu clicks scripted; the crash was a real `Stop-Process -Force`; the second launch was a real second process): reopen last file on relaunch, window size/position/maximised remembered, Open Recent reorders, Clear Recent, hard kill mid-edit → recovery prompt → Restore → Save goes to the original file → snapshot deleted, missing session file reported once and greyed in Open Recent, launcher mode starts empty, second launch hands its file to the running window. **Phase 1 (Foundations) complete.**
+- Prompt 05 Revisions 01 (Oct 25, 2026): log file (`logs\acetate.log`, ~1 MB × 3 rotation, main + page with a page rate limit, path scrubbing, Help → Open Log Folder) and a quick first recovery snapshot 5 s after the document becomes unsaved. 172 tests pass. Checked in the real app: first snapshot appeared 5.1 s after the first edit; a failed save logged only the file name; a 500-error page loop logged 19 errors + 1 warning, then "482 more page message(s) were dropped"; no folder names or username in the log; across a real hard kill the log shows launch → snapshot written with no "Quit cleanly", then "Found 1 recovery snapshot(s)" → "User chose Restore" → restored → saved → discarded → "Quit cleanly"; a normal `npm start` logs "Acetate 0.1.0 starting".

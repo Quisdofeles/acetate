@@ -5,10 +5,23 @@
 
 const { Menu } = require('electron');
 
-// `send(command, win)` forwards a command to a window's page.
+// Menu labels treat & as a mnemonic marker; show it literally in file names.
+const escapeLabel = (text) => text.replace(/&/g, '&&');
+
+// `send(command, win, payload)` forwards a command to a window's page.
 // `reload(win)` reloads it (main.js guards unsaved changes first).
-function buildMenu({ send, reload }) {
+// `recentFiles` is [{ id, name, missing }], newest first.
+// `clearRecent()` empties the recent list. `openLogFolder()` shows the logs in Explorer.
+function buildMenu({ send, reload, recentFiles = [], clearRecent, openLogFolder }) {
   const command = (name) => (_item, win) => send(name, win);
+
+  const recentItems = recentFiles.length
+    ? recentFiles.map((f) => ({
+      label: escapeLabel(f.missing ? `${f.name} (not found)` : f.name),
+      enabled: !f.missing,
+      click: (_item, win) => send('open-recent', win, { id: f.id }),
+    }))
+    : [{ label: 'No Recent Files', enabled: false }];
 
   return Menu.buildFromTemplate([
     {
@@ -16,6 +29,15 @@ function buildMenu({ send, reload }) {
       submenu: [
         { id: 'new', label: '&New', accelerator: 'CmdOrCtrl+N', click: command('new') },
         { id: 'open', label: '&Open…', accelerator: 'CmdOrCtrl+O', click: command('open') },
+        {
+          id: 'openRecent',
+          label: 'Open &Recent',
+          submenu: [
+            ...recentItems,
+            { type: 'separator' },
+            { id: 'clearRecent', label: '&Clear Recent', enabled: recentFiles.length > 0, click: () => clearRecent() },
+          ],
+        },
         { type: 'separator' },
         { id: 'save', label: '&Save', accelerator: 'CmdOrCtrl+S', click: command('save') },
         { id: 'saveAs', label: 'Save &As…', accelerator: 'CmdOrCtrl+Shift+S', click: command('saveAs') },
@@ -45,6 +67,12 @@ function buildMenu({ send, reload }) {
       label: '&Debug',
       submenu: [
         { id: 'debugAddShape', label: 'Add &test shape', click: command('debugAddShape') },
+      ],
+    },
+    {
+      label: '&Help',
+      submenu: [
+        { id: 'openLogFolder', label: 'Open &Log Folder', click: () => openLogFolder() },
       ],
     },
   ]);

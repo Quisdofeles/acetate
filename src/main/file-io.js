@@ -6,6 +6,11 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { EventEmitter } = require('node:events');
+
+// 'retry' { fileName, code, attempt, delayMs }: a write hit a lock and will retry.
+// main.js logs these; this module stays free of logging concerns.
+const fileIoEvents = new EventEmitter();
 
 // Errors Windows gives when another process (Google Drive syncing, antivirus,
 // search indexer) briefly has the file open.
@@ -13,6 +18,17 @@ const LOCK_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 
 const DEFAULT_RETRIES = 6;
 const DEFAULT_RETRY_DELAY_MS = 150; // grows linearly: 150, 300, 450... (~3s total)
+
+// Temp files are named `.<target name>.<12 hex chars>.acetate-tmp`. Cleanup
+// only ever deletes names matching this exact pattern.
+const TEMP_SUFFIX = '.acetate-tmp';
+const TEMP_FILE_PATTERN = /^\..+\.[0-9a-f]{12}\.acetate-tmp$/;
+const STALE_TEMP_AGE_MS = 60 * 60 * 1000;
+
+function tempPathFor(targetPath) {
+  const name = `.${path.basename(targetPath)}.${crypto.randomBytes(6).toString('hex')}${TEMP_SUFFIX}`;
+  return path.join(path.dirname(targetPath), name);
+}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -65,8 +81,7 @@ async function writeFileAtomic(targetPath, content, {
   retryDelayMs = DEFAULT_RETRY_DELAY_MS,
   fsImpl = fs,
 } = {}) {
-  const dir = path.dirname(targetPath);
-  const tempPath = path.join(dir, `.${path.basename(targetPath)}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+  const tempPath = tempPathFor(targetPath);
 
   let handle;
   try {
@@ -87,7 +102,9 @@ async function writeFileAtomic(targetPath, content, {
       return;
     } catch (err) {
       if (LOCK_CODES.has(err.code) && attempt < retries) {
-        await sleep(retryDelayMs * (attempt + 1));
+        const delayMs = retryDelayMs * (attempt + 1);
+        fileIoEvents.emit('retry', { fileName: path.basename(targetPath), code: err.code, attempt: attempt + 1, delayMs });
+        await sleep(delayMs);
         continue;
       }
       await removeQuietly(fsImpl, tempPath);
@@ -104,4 +121,40 @@ async function readTextFile(filePath, { fsImpl = fs } = {}) {
   }
 }
 
-module.exports = { writeFileAtomic, readTextFile, FileIoError, LOCK_CODES };
+// Deletes Acetate temp files in `dir` (not subfolders) older than an hour:
+// leftovers from a crash mid-save. Anything not matching TEMP_FILE_PATTERN
+// exactly is never touched. Never throws; returns the names it deleted.
+async function cleanupStaleTempFiles(dir, { olderThanMs = STALE_TEMP_AGE_MS, now = Date.now(), fsImpl = fs } = {}) {
+  const deleted = [];
+  let names;
+  try {
+    names = await fsImpl.readdir(dir);
+  } catch {
+    return deleted;
+  }
+  for (const name of names) {
+    if (!TEMP_FILE_PATTERN.test(name)) continue;
+    const filePath = path.join(dir, name);
+    try {
+      const stat = await fsImpl.stat(filePath);
+      if (!stat.isFile() || now - stat.mtimeMs < olderThanMs) continue;
+      await fsImpl.unlink(filePath);
+      deleted.push(name);
+    } catch {
+      // Locked or vanished: try again next time.
+    }
+  }
+  return deleted;
+}
+
+async function fileExists(filePath, { fsImpl = fs } = {}) {
+  try {
+    return (await fsImpl.stat(filePath)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+module.exports = {
+  writeFileAtomic, readTextFile, cleanupStaleTempFiles, fileExists, fileIoEvents, FileIoError, LOCK_CODES, TEMP_FILE_PATTERN,
+};
