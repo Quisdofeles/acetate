@@ -4,6 +4,7 @@
 
 import { ModelError } from './errors.js';
 import { PAINT_TYPES } from './paint.js';
+import { IMAGE_MIME } from './assets.js';
 import {
   FORMAT, FORMAT_VERSION, BLEND_MODES, STROKE_ALIGNS, TEXT_ALIGNS, IMAGE_FITS,
   isNodeType, keysForType,
@@ -34,6 +35,25 @@ const arrayOf = (rule) => (v) => {
 };
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+export function isSha256Hex(value) {
+  return typeof value === 'string' && SHA256_HEX.test(value);
+}
+
+function assetError(a) {
+  if (!isPlainObject(a)) return 'must be an object { mimeType, data }';
+  return objectError(a, {
+    mimeType: (v) => (typeof v === 'string' && IMAGE_MIME.test(v) ? null : 'must be an image MIME type like "image/png"'),
+    data: (v) => (typeof v === 'string' && v.length % 4 === 0 && BASE64.test(v) ? null : 'must be base64 data'),
+  });
+}
+
+export function validateAsset(hash, asset) {
+  if (!isSha256Hex(hash)) throw new ModelError(`Asset key "${hash}" is not a SHA-256 hex string`);
+  const err = assetError(asset);
+  if (err) fail(`Asset ${hash.slice(0, 12)}…`, err);
+}
 
 function colorError(c) {
   if (!isPlainObject(c)) return 'must be an object { r, g, b, a }';
@@ -193,13 +213,11 @@ export function validateDocument(doc) {
     createdAt: isoDate,
     modifiedAt: isoDate,
     pages: (v) => (Array.isArray(v) && v.length > 0 ? null : 'must be an array with at least one page'),
-    assets: (v) => (isPlainObject(v) ? jsonSafeError(v) : 'must be an object'),
+    assets: (v) => (isPlainObject(v) ? null : 'must be an object'),
     styles: (v) => (isPlainObject(v) ? jsonSafeError(v) : 'must be an object'),
   });
   if (err) fail('Document', err);
-  for (const hash of Object.keys(doc.assets)) {
-    if (!SHA256_HEX.test(hash)) fail('Document', `asset key "${hash}" is not a SHA-256 hex string`);
-  }
+  for (const [hash, asset] of Object.entries(doc.assets)) validateAsset(hash, asset);
   const seenIds = new Set([doc.id]);
   for (const page of doc.pages) validatePage(page, seenIds);
 }

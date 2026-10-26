@@ -18,8 +18,8 @@
 
 import { ModelError } from './errors.js';
 import { cloneNodeWithNewIds } from './factory.js';
-import { collectIds, findContainer, findPage, isSelfOrDescendant, locateNode, walk } from './query.js';
-import { isPlainObject, validateNode, validatePage, validateUpdate } from './validate.js';
+import { collectIds, findContainer, findPage, isSelfOrDescendant, locateNode, walk, walkDocument } from './query.js';
+import { isPlainObject, validateAsset, validateNode, validatePage, validateUpdate } from './validate.js';
 
 function requireNode(doc, nodeId) {
   const loc = locateNode(doc, nodeId);
@@ -159,4 +159,25 @@ export function updatePage(doc, pageId, props) {
 
 export function updateDocument(doc, props) {
   return { type: 'updateDocument', ...updateName(doc, props, 'document') };
+}
+
+// Embeds an image (build it with createAsset in assets.js). Assets are keyed
+// by content hash, so adding one that's already there changes nothing.
+export function addAsset(doc, hash, asset) {
+  validateAsset(hash, asset);
+  if (Object.hasOwn(doc.assets, hash)) return { type: 'addAsset', hash, added: false };
+  doc.assets[hash] = structuredClone(asset);
+  return { type: 'addAsset', hash, added: true };
+}
+
+// Mainly here so undo can reverse addAsset. Unused assets are normally just
+// left out when saving, so the UI shouldn't need to call this.
+export function removeAsset(doc, hash) {
+  if (!Object.hasOwn(doc.assets, hash)) throw new ModelError(`No asset with hash "${hash}"`);
+  for (const { node } of walkDocument(doc)) {
+    if (node.assetHash === hash) throw new ModelError(`Asset is still used by "${node.name}"`);
+  }
+  const asset = doc.assets[hash];
+  delete doc.assets[hash];
+  return { type: 'removeAsset', hash, asset };
 }

@@ -10,12 +10,15 @@
     <title>Acetate</title>
     <link rel="stylesheet" href="styles/tokens.css" />
     <link rel="stylesheet" href="styles/base.css" />
-    <script src="scripts/app.js" defer></script>
+    <link rel="stylesheet" href="styles/debug.css" /><!-- TEMPORARY (prompt 04) -->
+    <script type="module" src="scripts/app.js"></script>
   </head>
   <body>
     <main class="splash">
       <h1 class="splash__title">Acetate</h1>
       <p class="splash__version" id="app-version"></p>
+      <!-- TEMPORARY (prompt 04): debug readout, filled in by scripts/debug-readout.js -->
+      <section class="debug-readout" id="debug-readout" hidden></section>
     </main>
   </body>
 </html>

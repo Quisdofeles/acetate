@@ -13,6 +13,7 @@
 // ==========================================================================
 
 import { ModelError } from './errors.js';
+import { findAssetHashes } from './assets.js';
 import { invertRecord, isNoop } from './inverse.js';
 import * as mutations from './mutations.js';
 import { createDocument } from './factory.js';
@@ -21,7 +22,7 @@ import { validateDocument } from './validate.js';
 // How many undo steps are kept. Older steps drop off the bottom.
 export const HISTORY_LIMIT = 200;
 
-export const SESSION_EVENTS = Object.freeze(['change', 'history', 'dirty']);
+export const SESSION_EVENTS = Object.freeze(['change', 'history', 'dirty', 'saved']);
 
 export class DocumentSession {
   #doc;
@@ -73,11 +74,42 @@ export class DocumentSession {
     return this.#currentId() !== this.#savedId || (this.#pending?.length ?? 0) > 0;
   }
 
-  // Saving calls this once the file is written.
-  markSaved() {
+  // An opaque marker for the current point in history. Saving reads it before
+  // serializing and passes it to markSaved, so edits made while the file was
+  // being written still count as unsaved.
+  get historyPosition() {
+    if (this.inGroup) throw new ModelError("Can't read the history position while a group is open");
+    return this.#currentId();
+  }
+
+  // Saving calls this once the file is written. `savedAt` and `name` are the
+  // values that went into the file: they're set directly, outside the undo
+  // history, because they describe the file rather than the design.
+  markSaved({ position = this.historyPosition, savedAt, name } = {}) {
     if (this.inGroup) throw new ModelError("Can't mark saved while a group is open");
-    this.#savedId = this.#currentId();
+    if (savedAt !== undefined) {
+      if (typeof savedAt !== 'string' || Number.isNaN(Date.parse(savedAt))) {
+        throw new ModelError('savedAt must be an ISO date string');
+      }
+      this.#doc.modifiedAt = savedAt;
+    }
+    if (name !== undefined) {
+      if (typeof name !== 'string') throw new ModelError('name must be a string');
+      this.#doc.name = name;
+    }
+    this.#savedId = position;
+    this.#emit('saved', { savedAt: this.#doc.modifiedAt, name: this.#doc.name });
     this.#notify(null);
+  }
+
+  // Asset hashes needed by the document OR by anything undo/redo could bring
+  // back (e.g. a deleted image node held in a removeNode record). Saving keeps
+  // exactly these, so an undo after saving never loses an image.
+  assetHashesInUse() {
+    const found = findAssetHashes(this.#doc.pages);
+    for (const step of [...this.#undo, ...this.#redo]) findAssetHashes(step.records, found);
+    if (this.#pending) findAssetHashes(this.#pending, found);
+    return found;
   }
 
   undo() {

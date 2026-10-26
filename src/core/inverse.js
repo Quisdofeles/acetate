@@ -20,6 +20,8 @@ const INVERSES = {
   removePage: (doc, r) => mutations.addPage(doc, r.page, r.index),
   updatePage: (doc, r) => mutations.updatePage(doc, r.pageId, r.previous),
   updateDocument: (doc, r) => mutations.updateDocument(doc, r.previous),
+  addAsset: (doc, r) => mutations.removeAsset(doc, r.hash),
+  removeAsset: (doc, r) => mutations.addAsset(doc, r.hash, r.asset),
 };
 
 export const INVERTIBLE_TYPES = Object.freeze(Object.keys(INVERSES));
@@ -39,6 +41,8 @@ export function isNoop(record) {
       return JSON.stringify(record.previous) === JSON.stringify(record.next);
     case 'moveNode':
       return record.fromParentId === record.toParentId && record.fromIndex === record.toIndex;
+    case 'addAsset':
+      return !record.added;
     default:
       return false;
   }

@@ -9,7 +9,13 @@ export {
   FORMAT, FORMAT_VERSION, BLEND_MODES, STROKE_ALIGNS, TEXT_ALIGNS, IMAGE_FITS,
   BASE_KEYS, NODE_TYPES, isNodeType, canHaveChildren, keysForType,
 } from './schema.js';
-export { isPlainObject, validateNode, validatePage, validateDocument, validateUpdate } from './validate.js';
+export {
+  isPlainObject, isSha256Hex, validateNode, validatePage, validateDocument, validateUpdate, validateAsset,
+} from './validate.js';
+export { createAsset, sha256Hex, bytesToBase64, base64ToBytes, findAssetHashes } from './assets.js';
+export {
+  FILE_EXTENSION, FileFormatError, serializeDocument, serializeSession, parseDocumentFile,
+} from './file-format.js';
 export {
   walk, walkDocument, findPage, locateNode, findNode, getParent, findContainer,
   isSelfOrDescendant, collectIds,

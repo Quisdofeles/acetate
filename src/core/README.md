@@ -4,7 +4,7 @@ The document model: how an Acetate design is stored in memory. Plain JavaScript 
 
 - `index.js` is the entry point. Import from here.
 - `session.js` (`DocumentSession`) is the **only** way to change a document. It applies changes through `mutations.js` and keeps the undo/redo history.
-- Still to come here: the `.acet` file format (save/open).
+- `file-format.js` turns a document into `.acet` file text and back (no file access; the main process reads and writes the file).
 
 The schema, rules and file layout are documented in the root `CLAUDE.md`.
 
