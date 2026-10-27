@@ -13,10 +13,15 @@ const DEFAULT_SETTINGS = Object.freeze({
   theme: 'system', // 'system' | 'light' | 'dark'
   reduceMotion: 'system', // 'system' | 'on' | 'off'
   dotGridReactions: true,
-  recoveryIntervalSeconds: 30,
-  recentFilesLimit: 15,
+  recentFilesLimit: 15, // how many projects File → Open Recent lists
   startupBehavior: 'restoreSession', // 'restoreSession' | 'launcher'
+  // Absolute path of the project library. '' until main fills in the default
+  // (%LOCALAPPDATA%\Acetate\Library) at first launch.
+  libraryPath: '',
 });
+
+// Settings only main may read or change: they're paths, which never reach the page.
+const MAIN_ONLY_SETTINGS = Object.freeze(['libraryPath']);
 
 const oneOf = (...values) => (v) => values.includes(v);
 const intBetween = (min, max) => (v) => Number.isInteger(v) && v >= min && v <= max;
@@ -25,9 +30,9 @@ const RULES = {
   theme: oneOf('system', 'light', 'dark'),
   reduceMotion: oneOf('system', 'on', 'off'),
   dotGridReactions: (v) => typeof v === 'boolean',
-  recoveryIntervalSeconds: intBetween(5, 3600),
   recentFilesLimit: intBetween(0, 50),
   startupBehavior: oneOf('restoreSession', 'launcher'),
+  libraryPath: (v) => typeof v === 'string' && (v === '' || path.isAbsolute(v)),
 };
 
 // MIGRATIONS[n](raw) upgrades settings from version n to n + 1. Add an entry
@@ -70,12 +75,22 @@ class SettingsStore extends EventEmitter {
     return { ...this.#store.data };
   }
 
+  // What the page may see: everything except main-only settings.
+  getForPage() {
+    const settings = this.get();
+    for (const key of MAIN_ONLY_SETTINGS) delete settings[key];
+    return settings;
+  }
+
   // Applies a partial change. Throws for unknown keys or invalid values,
   // leaving settings unchanged. Emits 'change' with the new settings.
-  async update(partial) {
+  // { fromPage: true } also refuses main-only settings.
+  async update(partial, { fromPage = false } = {}) {
     if (!isPlainObject(partial)) throw new Error('Settings update must be an object');
     for (const [key, value] of Object.entries(partial)) {
-      if (!Object.hasOwn(RULES, key)) throw new Error(`Unknown setting "${key}"`);
+      if (!Object.hasOwn(RULES, key) || (fromPage && MAIN_ONLY_SETTINGS.includes(key))) {
+        throw new Error(`Unknown setting "${key}"`);
+      }
       if (!RULES[key](value)) throw new Error(`Invalid value for "${key}": ${JSON.stringify(value)}`);
     }
     this.#store.data = { ...this.#store.data, ...partial };
@@ -90,4 +105,4 @@ class SettingsStore extends EventEmitter {
   }
 }
 
-module.exports = { SettingsStore, DEFAULT_SETTINGS, SETTINGS_VERSION, normalizeSettings };
+module.exports = { SettingsStore, DEFAULT_SETTINGS, MAIN_ONLY_SETTINGS, SETTINGS_VERSION, normalizeSettings };

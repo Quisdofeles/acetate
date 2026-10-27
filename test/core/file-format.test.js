@@ -146,6 +146,23 @@ test('markSaved records the saved time and name outside undo history', async () 
   assert.equal(session.isDirty, false);
 });
 
+test('session.rename changes the name outside undo history and leaves the unsaved flag alone', async () => {
+  const { session } = await richSession();
+  session.markSaved({ savedAt: SAVED_AT });
+  const undoCount = session.undoCount;
+  const seen = [];
+  session.on('renamed', (e) => seen.push(e.name));
+  session.on('change', () => seen.push('change'));
+  session.rename('Spring poster');
+  session.rename('Spring poster'); // same name: nothing happens
+  assert.equal(session.document.name, 'Spring poster');
+  assert.equal(session.undoCount, undoCount);
+  assert.equal(session.isDirty, false);
+  assert.deepEqual(seen, ['Spring poster'], 'one renamed event, no change event');
+  assert.throws(() => session.rename('   '), /non-empty/);
+  assert.throws(() => session.rename(5), /non-empty/);
+});
+
 test('edits made while a save was in progress still count as unsaved', async () => {
   const { session } = await richSession();
   const position = session.historyPosition; // read before serializing

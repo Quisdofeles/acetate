@@ -1,16 +1,21 @@
 'use strict';
 
-// Crash-recovery snapshots in <userData>/Recovery. NOT autosave: the user's
-// .acet file is never touched. Each open document with unsaved changes has
-// one snapshot, <id>.json, removed when it's saved, discarded or closed
-// cleanly. So any snapshot found at launch means Acetate didn't close properly.
+// Recovery snapshots in <userData>/Recovery: the fallback for when autosave
+// can't write to the library (drive locked, full, unreachable). The page
+// writes one when a save fails and deletes it once a save succeeds again, so
+// any snapshot found at launch is work that never reached the library.
+//
+// Snapshot: { recoveryVersion: 2, writtenAt, projectId, projectName, file }
+// where `file` is the whole .acet document (images included). Version 1
+// (from before the library) had originalPath/fileName instead; it's still
+// read, and restores as a new project.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { writeFileAtomic, cleanupStaleTempFiles } = require('./file-io');
 
-const RECOVERY_VERSION = 1;
+const RECOVERY_VERSION = 2;
 const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SNAPSHOT_PATTERN = /^([0-9a-f-]{36})\.json$/;
 
@@ -48,11 +53,11 @@ class RecoveryStore {
 
   // `content` is .acet file text. It's embedded as-is (it's already JSON), so
   // a big document isn't parsed and re-encoded in the main process.
-  write(id, { originalPath = null, fileName = null, content }) {
+  write(id, { projectId = null, projectName = null, content }) {
     const file = this.#fileFor(id);
     if (typeof content !== 'string' || content.trim() === '') throw new Error('Snapshot content is empty');
     const text = `{"recoveryVersion":${RECOVERY_VERSION},"writtenAt":${JSON.stringify(this.#now().toISOString())},`
-      + `"originalPath":${JSON.stringify(originalPath)},"fileName":${JSON.stringify(fileName)},`
+      + `"projectId":${JSON.stringify(projectId)},"projectName":${JSON.stringify(projectName)},`
       + `"file":${content.trim()}}\n`;
     return this.#enqueue(id, async () => {
       await this.#fsImpl.mkdir(this.#dir, { recursive: true });
@@ -74,13 +79,23 @@ class RecoveryStore {
     });
   }
 
+  // -> { writtenAt, projectId, projectName, file } from either version.
   async #readWrapper(id) {
-    const wrapper = JSON.parse(await this.#fsImpl.readFile(this.#fileFor(id), 'utf8'));
-    if (wrapper?.recoveryVersion !== RECOVERY_VERSION || typeof wrapper.writtenAt !== 'string'
-        || wrapper.file === null || typeof wrapper.file !== 'object') {
+    const w = JSON.parse(await this.#fsImpl.readFile(this.#fileFor(id), 'utf8'));
+    if (![1, RECOVERY_VERSION].includes(w?.recoveryVersion) || typeof w.writtenAt !== 'string'
+        || w.file === null || typeof w.file !== 'object') {
       throw new Error('Not a valid recovery snapshot');
     }
-    return wrapper;
+    if (w.recoveryVersion === 1) {
+      const name = typeof w.fileName === 'string' ? w.fileName.replace(/\.acet$/i, '') : null;
+      return { writtenAt: w.writtenAt, projectId: null, projectName: name, file: w.file };
+    }
+    return {
+      writtenAt: w.writtenAt,
+      projectId: ID_PATTERN.test(w.projectId ?? '') ? w.projectId : null,
+      projectName: typeof w.projectName === 'string' ? w.projectName : null,
+      file: w.file,
+    };
   }
 
   // Every readable snapshot, newest first. Unreadable ones are renamed to
@@ -97,13 +112,8 @@ class RecoveryStore {
       const id = SNAPSHOT_PATTERN.exec(name)?.[1];
       if (!id || !ID_PATTERN.test(id)) continue;
       try {
-        const w = await this.#readWrapper(id);
-        snapshots.push({
-          id,
-          writtenAt: w.writtenAt,
-          originalPath: typeof w.originalPath === 'string' ? w.originalPath : null,
-          fileName: typeof w.fileName === 'string' ? w.fileName : null,
-        });
+        const { writtenAt, projectId, projectName } = await this.#readWrapper(id);
+        snapshots.push({ id, writtenAt, projectId, projectName });
       } catch (err) {
         // JSON errors quote the text they choke on, which here is document
         // content, so it's never logged.
@@ -117,16 +127,10 @@ class RecoveryStore {
     return snapshots.sort((a, b) => b.writtenAt.localeCompare(a.writtenAt));
   }
 
-  // -> { id, writtenAt, originalPath, fileName, content } with content as .acet text.
+  // -> { id, writtenAt, projectId, projectName, content } with content as .acet text.
   async read(id) {
-    const w = await this.#readWrapper(id);
-    return {
-      id,
-      writtenAt: w.writtenAt,
-      originalPath: typeof w.originalPath === 'string' ? w.originalPath : null,
-      fileName: typeof w.fileName === 'string' ? w.fileName : null,
-      content: JSON.stringify(w.file),
-    };
+    const { file, ...rest } = await this.#readWrapper(id);
+    return { id, ...rest, content: JSON.stringify(file) };
   }
 
   async removeAll() {

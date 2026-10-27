@@ -15,17 +15,19 @@ import { isPlainObject, validateDocument } from './validate.js';
 export const FILE_EXTENSION = '.acet';
 
 // `message` is written for the person opening the file; `detail` is the
-// technical reason, for a secondary line or the console.
+// technical reason, for a secondary line or the console. `kind` says what went
+// wrong, so the app can react: 'damaged' | 'foreign' (not Acetate's) | 'newer'.
 export class FileFormatError extends Error {
-  constructor(message, detail = null) {
+  constructor(message, detail = null, kind = 'damaged') {
     super(message);
     this.name = 'FileFormatError';
     this.detail = detail;
+    this.kind = kind;
   }
 }
 
 const DAMAGED = "This file is damaged and can't be opened.";
-const damaged = (detail) => new FileFormatError(DAMAGED, detail);
+export const damaged = (detail) => new FileFormatError(DAMAGED, detail, 'damaged');
 
 // MIGRATIONS[n] takes a parsed file at formatVersion n and returns it at n + 1.
 // Add an entry here whenever FORMAT_VERSION goes up; never edit old entries.
@@ -71,28 +73,44 @@ export function serializeSession(session, options) {
 
 const TOP_LEVEL_KEYS = ['format', 'formatVersion', 'appVersion', 'savedAt', 'document', 'assets'];
 
-// Parses .acet file text into a validated document. Throws FileFormatError
-// with a readable message for anything wrong; never returns partial data.
-// `name` overrides the stored document name (the app uses the filename).
-export async function parseDocumentFile(text, { name } = {}) {
+// JSON text -> parsed value, as a FileFormatError if it isn't JSON.
+export function parseJsonText(text) {
   if (typeof text !== 'string') throw damaged('File contents are not text');
-  let file;
   try {
-    file = JSON.parse(text.replace(/^﻿/, ''));
+    return JSON.parse(text.replace(/^﻿/, ''));
   } catch (err) {
     throw damaged(`Not valid JSON (${err.message})`);
   }
-  if (!isPlainObject(file) || file.format !== FORMAT) {
-    throw new FileFormatError("This isn't an Acetate file.", 'Missing format: "acetate"');
-  }
-  const version = file.formatVersion;
+}
+
+// Throws unless formatVersion is one this Acetate can read.
+export function checkFormatVersion(version) {
   if (!Number.isInteger(version) || version < 1) throw damaged('formatVersion is missing or invalid');
   if (version > FORMAT_VERSION) {
     throw new FileFormatError(
       'This file was made with a newer version of Acetate. Update Acetate to open it.',
       `File format version ${version}; this version of Acetate reads up to ${FORMAT_VERSION}.`,
+      'newer',
     );
   }
+}
+
+// Parses .acet file text into a validated document. Throws FileFormatError
+// with a readable message for anything wrong; never returns partial data.
+// `name` overrides the stored document name (import uses the filename).
+export async function parseDocumentFile(text, { name } = {}) {
+  const file = parseJsonText(text);
+  if (!isPlainObject(file) || file.format !== FORMAT) {
+    throw new FileFormatError("This isn't an Acetate file.", 'Missing format: "acetate"', 'foreign');
+  }
+  return parseFileObject(file, { name });
+}
+
+// The checks shared by .acet files and library projects, on an already
+// parsed .acet-shaped object (assets with base64 data).
+export async function parseFileObject(file, { name } = {}) {
+  const version = file.formatVersion;
+  checkFormatVersion(version);
   const migratedFrom = version < FORMAT_VERSION ? version : null;
   file = migrate(file);
 

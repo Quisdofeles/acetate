@@ -70,7 +70,8 @@ async function removeQuietly(fsImpl, filePath) {
   }
 }
 
-// Writes `content` to `targetPath` so the target is never left half-written:
+// Writes `content` (a string, written as UTF-8, or bytes) to `targetPath` so
+// the target is never left half-written:
 //   1. write everything to a temp file in the same folder and flush it to disk
 //   2. rename the temp file over the target (an atomic replace on the same drive)
 // If the rename hits a lock, it retries with a growing wait before giving up.
@@ -96,20 +97,41 @@ async function writeFileAtomic(targetPath, content, {
     throw friendlyError(err, targetPath, 'save');
   }
 
+  try {
+    await renameWithRetry(tempPath, targetPath, { retries, retryDelayMs, fsImpl });
+  } catch (err) {
+    await removeQuietly(fsImpl, tempPath);
+    throw friendlyError(err, targetPath, 'save');
+  }
+}
+
+// fs.rename, retried with a growing wait while the target or source is
+// locked (Drive, antivirus, indexer). Works for folders too. Throws the raw
+// error once it gives up.
+async function renameWithRetry(from, to, {
+  retries = DEFAULT_RETRIES,
+  retryDelayMs = DEFAULT_RETRY_DELAY_MS,
+  fsImpl = fs,
+} = {}) {
   for (let attempt = 0; ; attempt++) {
     try {
-      await fsImpl.rename(tempPath, targetPath);
+      await fsImpl.rename(from, to);
       return;
     } catch (err) {
-      if (LOCK_CODES.has(err.code) && attempt < retries) {
-        const delayMs = retryDelayMs * (attempt + 1);
-        fileIoEvents.emit('retry', { fileName: path.basename(targetPath), code: err.code, attempt: attempt + 1, delayMs });
-        await sleep(delayMs);
-        continue;
-      }
-      await removeQuietly(fsImpl, tempPath);
-      throw friendlyError(err, targetPath, 'save');
+      if (!(LOCK_CODES.has(err.code) && attempt < retries)) throw err;
+      const delayMs = retryDelayMs * (attempt + 1);
+      fileIoEvents.emit('retry', { fileName: path.basename(to), code: err.code, attempt: attempt + 1, delayMs });
+      await sleep(delayMs);
     }
+  }
+}
+
+// Moves a file or folder, retrying through brief locks. -> FileIoError on failure.
+async function moveWithRetry(from, to, options = {}) {
+  try {
+    await renameWithRetry(from, to, options);
+  } catch (err) {
+    throw friendlyError(err, from, 'move');
   }
 }
 
@@ -156,5 +178,6 @@ async function fileExists(filePath, { fsImpl = fs } = {}) {
 }
 
 module.exports = {
-  writeFileAtomic, readTextFile, cleanupStaleTempFiles, fileExists, fileIoEvents, FileIoError, LOCK_CODES, TEMP_FILE_PATTERN,
+  writeFileAtomic, readTextFile, moveWithRetry, cleanupStaleTempFiles, fileExists, fileIoEvents, FileIoError,
+  LOCK_CODES, TEMP_FILE_PATTERN,
 };

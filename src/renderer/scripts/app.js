@@ -8,21 +8,24 @@ const api = window.acetate;
 installLogBridge(api);
 document.getElementById('app-version').textContent = `v${api.version}`;
 
-const settings = await api.settings.get();
-const controller = new DocumentController(api, { recoveryIntervalSeconds: settings.recoveryIntervalSeconds });
-api.settings.onChange((next) => controller.setRecoveryIntervalSeconds(next.recoveryIntervalSeconds));
-mountDebugReadout(controller, document.getElementById('debug-readout')); // TEMPORARY
+const controller = new DocumentController(api);
+const readout = mountDebugReadout(controller, document.getElementById('debug-readout')); // TEMPORARY
 
 const commands = {
-  new: () => controller.newDocument(),
-  open: () => controller.open(),
-  'open-recent': (payload) => controller.openRecent(payload?.id),
-  'open-file': (payload) => controller.openFromSystem(payload),
-  save: () => controller.save(),
-  saveAs: () => controller.saveAs(),
-  undo: () => controller.undo(),
-  redo: () => controller.redo(),
+  new: () => controller.newProject(),
+  import: () => controller.importFile(),
+  'import-file': (payload) => controller.importFromSystem(payload),
+  'open-project': (payload) => controller.openProject(payload?.id),
+  save: () => controller.saveNow(),
+  duplicate: () => controller.duplicate(),
+  export: () => controller.exportFile(),
+  // The menu catches Ctrl+Z before the page does; while the rename field has
+  // focus, let the field's own undo handle it instead.
+  undo: () => (readout.isEditing ? document.execCommand('undo') : controller.undo()),
+  redo: () => (readout.isEditing ? document.execCommand('redo') : controller.redo()),
+  'rename-project': () => readout.startRename(), // TEMPORARY (Revisions 03)
   'close-requested': () => controller.requestClose(),
+  'reload-requested': () => controller.requestReload(),
   debugAddShape: () => addTestShape(controller.session), // TEMPORARY
 };
 

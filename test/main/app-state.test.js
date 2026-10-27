@@ -5,7 +5,7 @@ import path from 'node:path';
 import appStateModule from '../../src/main/app-state.js';
 import { makeTempDir, removeDir } from './helpers.js';
 
-const { AppStateStore, fitWindowBounds } = appStateModule;
+const { AppStateStore, fitWindowBounds, STATE_VERSION } = appStateModule;
 
 let dir;
 beforeEach(async () => { dir = await makeTempDir(); });
@@ -13,28 +13,46 @@ afterEach(async () => { await removeDir(dir); });
 
 const DISPLAY = { workArea: { x: 0, y: 0, width: 1920, height: 1040 } };
 const SECOND = { workArea: { x: 1920, y: 0, width: 2560, height: 1400 } };
+const ID_A = '11111111-1111-4111-8111-111111111111';
+const ID_B = '22222222-2222-4222-8222-222222222222';
 
-test('window bounds and last session persist across launches', async () => {
+test('window bounds and last session (by project id) persist across launches', async () => {
   const state = new AppStateStore({ dir });
   await state.load();
   assert.equal(state.window, null);
-  assert.deepEqual(state.lastSession, { files: [], activeIndex: 0 });
+  assert.deepEqual(state.lastSession, { projects: [], activeIndex: 0 });
   await state.setWindow({ x: 50, y: 60, width: 1300, height: 800, maximized: true });
-  await state.setLastSession({ files: [{ path: 'C:\\a.acet' }], activeIndex: 0 });
+  await state.setLastSession({ projects: [{ id: ID_A }], activeIndex: 0 });
   const again = new AppStateStore({ dir });
   await again.load();
   assert.deepEqual(again.window, { x: 50, y: 60, width: 1300, height: 800, maximized: true });
-  assert.deepEqual(again.lastSession, { files: [{ path: 'C:\\a.acet' }], activeIndex: 0 });
+  assert.deepEqual(again.lastSession, { projects: [{ id: ID_A }], activeIndex: 0 });
+});
+
+test('a v1 file (sessions by path) migrates: window kept, old session dropped', async () => {
+  await fs.writeFile(path.join(dir, 'app-state.json'), JSON.stringify({
+    stateVersion: 1,
+    window: { x: 5, y: 6, width: 1200, height: 700, maximized: false },
+    lastSession: { files: [{ path: 'C:\\Designs\\Poster.acet' }], activeIndex: 0 },
+  }));
+  const state = new AppStateStore({ dir });
+  await state.load();
+  assert.deepEqual(state.window, { x: 5, y: 6, width: 1200, height: 700, maximized: false });
+  assert.deepEqual(state.lastSession, { projects: [], activeIndex: 0 });
+  const saved = JSON.parse(await fs.readFile(path.join(dir, 'app-state.json'), 'utf8'));
+  assert.equal(saved.stateVersion, STATE_VERSION);
 });
 
 test('bad app-state values are dropped, corrupt file backed up', async () => {
   await fs.writeFile(path.join(dir, 'app-state.json'), JSON.stringify({
-    stateVersion: 1, window: { x: 'left' }, lastSession: { files: [{ path: 5 }, { path: 'C:\\ok.acet' }], activeIndex: 9 },
+    stateVersion: STATE_VERSION,
+    window: { x: 'left' },
+    lastSession: { projects: [{ id: 5 }, { id: '..\\evil' }, { id: ID_B }, { id: ID_B }], activeIndex: 9 },
   }));
   const state = new AppStateStore({ dir });
   await state.load();
   assert.equal(state.window, null);
-  assert.deepEqual(state.lastSession, { files: [{ path: 'C:\\ok.acet' }], activeIndex: 0 });
+  assert.deepEqual(state.lastSession, { projects: [{ id: ID_B }], activeIndex: 0 });
 
   await fs.writeFile(path.join(dir, 'app-state.json'), '{{{');
   const broken = new AppStateStore({ dir });

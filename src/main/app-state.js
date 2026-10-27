@@ -1,13 +1,22 @@
 'use strict';
 
 // Things Acetate remembers between launches that aren't settings:
-// the window's size/position and the last session (which files were open).
+// the window's size/position and the last session (which projects were open).
 // Stored in <userData>/app-state.json.
 
 const path = require('node:path');
 const { JsonStore, isPlainObject } = require('./json-store');
+const { isId } = require('./library-index');
 
-const STATE_VERSION = 1;
+const STATE_VERSION = 2;
+
+// MIGRATIONS[n](raw) upgrades app-state.json from version n to n + 1.
+const MIGRATIONS = {
+  // v1 remembered open files by path. Projects now live in the library and
+  // are remembered by id; old .acet paths aren't library projects, so the
+  // old session is dropped (the files themselves are untouched).
+  1: (raw) => ({ ...raw, lastSession: { projects: [], activeIndex: 0 } }),
+};
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 
@@ -16,15 +25,16 @@ function normalizeWindow(w) {
   return { x: w.x, y: w.y, width: w.width, height: w.height, maximized: w.maximized === true };
 }
 
-// lastSession is a list even though there's one document per window today:
+// lastSession is a list even though there's one project per window today:
 // tabs (prompt 09) will restore every entry.
 function normalizeSession(s) {
-  const files = isPlainObject(s) && Array.isArray(s.files)
-    ? s.files.filter((f) => isPlainObject(f) && typeof f.path === 'string' && f.path).map((f) => ({ path: f.path }))
-    : [];
-  const activeIndex = isPlainObject(s) && Number.isInteger(s.activeIndex) && s.activeIndex >= 0 && s.activeIndex < files.length
+  const projects = [];
+  for (const p of isPlainObject(s) && Array.isArray(s.projects) ? s.projects : []) {
+    if (isPlainObject(p) && isId(p.id) && !projects.some((x) => x.id === p.id)) projects.push({ id: p.id });
+  }
+  const activeIndex = isPlainObject(s) && Number.isInteger(s.activeIndex) && s.activeIndex >= 0 && s.activeIndex < projects.length
     ? s.activeIndex : 0;
-  return { files, activeIndex };
+  return { projects, activeIndex };
 }
 
 function normalizeAppState(raw) {
@@ -43,6 +53,7 @@ class AppStateStore {
       versionKey: 'stateVersion',
       version: STATE_VERSION,
       normalize: normalizeAppState,
+      migrations: MIGRATIONS,
       fsImpl,
       now,
     });
@@ -96,4 +107,4 @@ function fitWindowBounds(saved, displays, { width = 1440, height = 900, minWidth
   };
 }
 
-module.exports = { AppStateStore, fitWindowBounds, normalizeAppState };
+module.exports = { AppStateStore, fitWindowBounds, normalizeAppState, STATE_VERSION };

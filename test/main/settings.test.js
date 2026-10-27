@@ -19,9 +19,9 @@ test('defaults match the spec', () => {
     theme: 'system',
     reduceMotion: 'system',
     dotGridReactions: true,
-    recoveryIntervalSeconds: 30,
     recentFilesLimit: 15,
     startupBehavior: 'restoreSession',
+    libraryPath: '',
   });
 });
 
@@ -38,7 +38,8 @@ test('first launch: no file -> defaults, and the file is created with a version'
 
 test('missing and invalid keys are filled with defaults; valid ones kept; unknown dropped', async () => {
   await fs.writeFile(file(), JSON.stringify({
-    settingsVersion: 1, theme: 'dark', recentFilesLimit: -3, recoveryIntervalSeconds: 'soon', mystery: 1,
+    settingsVersion: 1, theme: 'dark', recentFilesLimit: -3, libraryPath: 'relative\\path', mystery: 1,
+    recoveryIntervalSeconds: 30, // removed in Revisions 02: dropped like any unknown key
   }));
   const store = new SettingsStore({ dir });
   assert.equal((await store.load()).status, 'ok');
@@ -46,6 +47,7 @@ test('missing and invalid keys are filled with defaults; valid ones kept; unknow
   const saved = await readFile();
   assert.equal(saved.recentFilesLimit, 15, 'the repaired settings are written back');
   assert.equal(saved.mystery, undefined);
+  assert.equal(saved.recoveryIntervalSeconds, undefined);
 });
 
 test('a clean, complete file is not rewritten on load', async () => {
@@ -105,12 +107,24 @@ test('update validates, saves, and emits change', async () => {
   await store.load();
   const seen = [];
   store.on('change', (s) => seen.push(s.theme));
-  await store.update({ theme: 'light', recoveryIntervalSeconds: 60 });
+  await store.update({ theme: 'light', recentFilesLimit: 20 });
   assert.equal(store.get().theme, 'light');
-  assert.equal((await readFile()).recoveryIntervalSeconds, 60);
+  assert.equal((await readFile()).recentFilesLimit, 20);
   assert.deepEqual(seen, ['light']);
   await assert.rejects(store.update({ theme: 'purple' }), /Invalid value/);
   await assert.rejects(store.update({ nope: 1 }), /Unknown setting/);
   await assert.rejects(store.update({ recentFilesLimit: 2.5 }), /Invalid value/);
   assert.equal(store.get().theme, 'light', 'rejected updates change nothing');
+});
+
+test('libraryPath: main can set it, the page can neither see nor change it', async () => {
+  const store = new SettingsStore({ dir });
+  await store.load();
+  const libraryPath = path.join(dir, 'Library');
+  await store.update({ libraryPath });
+  assert.equal(store.get().libraryPath, libraryPath);
+  assert.equal(store.getForPage().libraryPath, undefined, 'paths never reach the page');
+  await assert.rejects(store.update({ libraryPath: 'C:\\Elsewhere' }, { fromPage: true }), /Unknown setting/);
+  await assert.rejects(store.update({ libraryPath: 'not\\absolute' }), /Invalid value/);
+  assert.equal(store.get().libraryPath, libraryPath);
 });

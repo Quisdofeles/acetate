@@ -16,6 +16,7 @@ export { createAsset, sha256Hex, bytesToBase64, base64ToBytes, findAssetHashes }
 export {
   FILE_EXTENSION, FileFormatError, serializeDocument, serializeSession, parseDocumentFile,
 } from './file-format.js';
+export { PROJECT_FORMAT, serializeProject, parseProjectFile, assetBytes } from './project-format.js';
 export {
   walk, walkDocument, findPage, locateNode, findNode, getParent, findContainer,
   isSelfOrDescendant, collectIds,

@@ -35,3 +35,25 @@
   margin: 0;
   color: var(--color-text);
 }
+
+/* TEMPORARY (Revisions 03): the Rename Project… field. */
+.debug-readout__rename {
+  margin-top: var(--space-3);
+}
+
+.debug-readout__input {
+  width: 100%;
+  padding: var(--space-1) var(--space-2);
+  font: inherit;
+  color: var(--color-text);
+  background: var(--color-bg);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-sm);
+  user-select: text;
+}
+
+.debug-readout__hint {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}

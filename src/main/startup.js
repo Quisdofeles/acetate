@@ -1,54 +1,47 @@
 'use strict';
 
-// Decides what opens when Acetate launches. Pure apart from the `exists`
-// callback, so it can be tested without Electron.
+// Decides what opens when Acetate launches. Pure apart from the
+// `projectExists` callback, so it can be tested without Electron.
 //
 // Order of precedence:
 //   1. Crash recovery (if the user chose Restore): every snapshot, newest first.
-//   2. A file passed on the command line (double-click / second launch), or
-//      else, with startupBehavior "restoreSession", the last session's files
-//      (active one first). "launcher" mode restores nothing.
-// A file already covered by a recovery snapshot is never opened again from
-// disk, and missing files are skipped and reported, never fatal.
-
-const { samePath } = require('./paths');
+//   2. An .acet file passed on the command line (double-click), imported as a
+//      new project, or else, with startupBehavior "restoreSession", the last
+//      session's projects (active one first). "launcher" mode restores nothing.
+// A project already covered by a recovery snapshot isn't opened again, and
+// projects no longer in the library (trashed) are skipped silently.
 
 async function planStartup({
   snapshots = [],
   restoreRecovery = false,
-  lastSession = { files: [], activeIndex: 0 },
+  lastSession = { projects: [], activeIndex: 0 },
   startupBehavior = 'restoreSession',
   requestedFile = null,
-  exists,
+  projectExists,
 }) {
   const open = [];
-  const missing = [];
-  const covered = (p) => open.some((item) => item.path && samePath(item.path, p));
+  const covered = (id) => open.some((item) => item.projectId === id);
 
   if (restoreRecovery) {
     const newestFirst = [...snapshots].sort((a, b) => b.writtenAt.localeCompare(a.writtenAt));
     for (const s of newestFirst) {
-      // Two snapshots of the same file: the newest wins.
-      if (s.originalPath && covered(s.originalPath)) continue;
-      open.push({ kind: 'recovery', snapshotId: s.id, path: s.originalPath ?? null });
+      // Two snapshots of the same project: the newest wins.
+      if (s.projectId && covered(s.projectId)) continue;
+      open.push({ kind: 'recovery', snapshotId: s.id, projectId: s.projectId ?? null });
     }
   }
 
-  let files = [];
   if (requestedFile) {
-    files = [requestedFile];
+    open.push({ kind: 'import', path: requestedFile });
   } else if (startupBehavior === 'restoreSession') {
-    const list = lastSession.files.map((f) => f.path);
-    const active = list[lastSession.activeIndex];
-    files = active ? [active, ...list.filter((_, i) => i !== lastSession.activeIndex)] : list;
+    const ids = lastSession.projects.map((p) => p.id);
+    const active = ids[lastSession.activeIndex];
+    const ordered = active ? [active, ...ids.filter((_, i) => i !== lastSession.activeIndex)] : ids;
+    for (const id of ordered) {
+      if (!covered(id) && await projectExists(id)) open.push({ kind: 'project', projectId: id });
+    }
   }
-
-  for (const filePath of files) {
-    if (covered(filePath)) continue;
-    if (await exists(filePath)) open.push({ kind: 'file', path: filePath });
-    else missing.push(filePath);
-  }
-  return { open, missing };
+  return { open };
 }
 
 module.exports = { planStartup };

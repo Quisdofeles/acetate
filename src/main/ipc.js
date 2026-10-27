@@ -1,38 +1,42 @@
 'use strict';
 
-// IPC handlers behind the preload API: file dialogs and reads/writes, message
-// boxes, settings, recent files, crash-recovery snapshots, startup, and
+// IPC handlers behind the preload API: the project library, import/export
+// dialogs, message boxes, settings, recovery snapshots, startup, and
 // per-window document state.
 //
-// File paths never leave the main process. When the user picks a file (or one
-// is reopened from Recent, the last session or a recovery snapshot), the page
-// gets an opaque token for it and can only read/write files through tokens
-// it was given. So the page has no general file access, even if compromised.
+// File paths never leave the main process. Library projects are referred to
+// by id (main builds every path from a validated UUID). For Export, the page
+// gets an opaque token for the file the user picked and can only write
+// through tokens it was given. So the page has no general file access, even
+// if compromised.
 
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { app, BrowserWindow, dialog, ipcMain } = require('electron');
-const { writeFileAtomic, readTextFile, cleanupStaleTempFiles, fileExists } = require('./file-io');
+const { writeFileAtomic, readTextFile, cleanupStaleTempFiles } = require('./file-io');
 const { planStartup } = require('./startup');
 const { log, RateLimiter } = require('./logger');
 
 const EXTENSION = 'acet';
 const FILTERS = [{ name: 'Acetate file', extensions: [EXTENSION] }];
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 // webContents.id -> per-window state (see freshState)
 const windowStates = new Map();
 
 function freshState() {
   return {
-    tokens: new Map(), // token -> file path
-    fileToken: null, // token of the file currently open in the page (null = Untitled)
-    dirty: false,
+    tokens: new Map(), // export token -> file path
+    projectId: null, // library project open in the page (null = Untitled, not created yet)
+    projectName: null,
+    saveStatus: 'saved', // 'saved' | 'pending' | 'saving' | 'failed' (see autosave.js)
     canUndo: false,
     canRedo: false,
     allowClose: false,
     rendererGone: false,
-    recoveryId: null, // this window's crash-recovery snapshot id
+    recoveryId: null, // this window's recovery snapshot id
     startupSnapshotIds: new Set(), // snapshots this window may adopt
+    reopenProjectId: null, // after a reload, the project to open again
     pageLogLimiter: new RateLimiter({ max: 20, windowMs: 10_000 }),
   };
 }
@@ -42,11 +46,16 @@ function getWindowState(webContents) {
   return windowStates.get(webContents.id);
 }
 
-// A reload starts a blank page with a new document, so old tokens and flags
-// go. The recovery id is kept so the old snapshot is still cleaned up.
+// A reload starts a blank page, so tokens and flags go. The recovery id is
+// kept so an old snapshot is still cleaned up, and the open project is
+// remembered so the reloaded page reopens it.
 function resetWindowState(webContents) {
-  const recoveryId = windowStates.get(webContents.id)?.recoveryId ?? null;
-  windowStates.set(webContents.id, { ...freshState(), recoveryId });
+  const old = windowStates.get(webContents.id);
+  windowStates.set(webContents.id, {
+    ...freshState(),
+    recoveryId: old?.recoveryId ?? null,
+    reopenProjectId: old?.projectId ?? null,
+  });
 }
 
 function forgetWindowState(webContentsId) {
@@ -75,21 +84,20 @@ function withExtension(filePath) {
   return path.extname(filePath).toLowerCase() === `.${EXTENSION}` ? filePath : `${filePath}.${EXTENSION}`;
 }
 
-// Turns a document name into something Windows accepts as a filename.
+// Turns a project name into something Windows accepts as a filename.
 function safeFileStem(name) {
   // eslint-disable-next-line no-control-regex
   const cleaned = String(name ?? '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '').trim().slice(0, 120);
   return cleaned.replace(/[. ]+$/, '') || 'Untitled';
 }
 
-// Reads a file for the page: -> { ok, token, fileName, content } | { ok: false, fileName, error }
-async function readForPage(webContents, filePath) {
+// Reads an .acet file to import: -> { ok, fileName, content } | { ok: false, fileName, error }
+async function readImport(filePath) {
   const fileName = path.basename(filePath);
   try {
-    const content = await readTextFile(filePath);
-    return { ok: true, token: issueToken(webContents, filePath), fileName, content };
+    return { ok: true, fileName, content: await readTextFile(filePath) };
   } catch (err) {
-    log.warn('main', `Couldn't read "${fileName}": ${err.message}`);
+    log.warn('main', `Couldn't read "${fileName}" to import: ${err.message}`);
     return { ok: false, fileName, error: err.message };
   }
 }
@@ -108,33 +116,134 @@ function messageBox(win, options) {
   return dialog.showMessageBox(win, { title: 'Acetate', noLink: true, ...options });
 }
 
-// services: { settings, recent, recovery, tracker }
-// startupInput: { lastSession, requestedFile } captured before any window opened.
+// Runs a library operation for the page: -> { ok: true, ...result } | { ok: false, error }
+async function attempt(label, task) {
+  try {
+    return { ok: true, ...(await task()) };
+  } catch (err) {
+    log.warn('main', `${label} failed: ${err.message}`);
+    return { ok: false, error: err.message };
+  }
+}
+
+// services: { settings, library, recovery, tracker }
+// startupInput: { lastSession, requestedFile, damaged, libraryError } captured before any window opened.
 function registerIpc({ services, startupInput, onDocumentState }) {
-  const { settings, recent, recovery, tracker } = services;
+  const { settings, library, recovery, tracker } = services;
   let startupUsed = false;
 
-  services.settings.on('change', (value) => broadcast('settings-changed', value));
-  services.recent.on('change', () => broadcast('recent-changed'));
+  settings.on('change', () => broadcast('settings-changed', settings.getForPage()));
+  library.on('change', () => broadcast('library-changed'));
 
-  // ---- Files ---------------------------------------------------------------
+  // ---- Library ---------------------------------------------------------------
 
-  ipcMain.handle('file:open', async (event) => {
+  ipcMain.handle('library:list', (event) => {
+    senderWindow(event);
+    return library.list();
+  });
+
+  // -> { ok, id, name, content, images: { hash: bytes } } | { ok: false, error }
+  ipcMain.handle('library:open', (event, id) => {
+    senderWindow(event);
+    return attempt('Opening a project', () => library.readProject(String(id)));
+  });
+
+  // id null creates the project. -> { ok, id } | { ok: false, error }
+  ipcMain.handle('library:save', (event, id, payload) => {
+    senderWindow(event);
+    const state = getWindowState(event.sender);
+    return attempt(`Saving "${payload?.name ?? 'Untitled'}"`, async () => {
+      if (!isPlainObject(payload) || !isPlainObject(payload.images ?? {})) throw new Error('Nothing to save');
+      const images = {};
+      for (const [hash, bytes] of Object.entries(payload.images ?? {})) {
+        if (!(bytes instanceof Uint8Array)) throw new Error('Image data must be bytes');
+        images[hash] = bytes;
+      }
+      const projectId = id === null ? null : String(id);
+      const savedId = await library.saveProject(projectId, {
+        name: String(payload.name ?? 'Untitled'), savedAt: payload.savedAt, content: payload.content, images,
+      });
+      // Autosave runs every second or so: only creations and failures are logged.
+      if (projectId === null) log.info('main', `Created project "${payload.name}" in the library`);
+      if (state.saveStatus === 'failed') log.info('main', `Saving "${payload.name}" works again`);
+      return { id: savedId };
+    });
+  });
+
+  // Not a design edit: the name lives in the library. -> { ok, name } (trimmed)
+  ipcMain.handle('library:rename', (event, id, name) => {
+    senderWindow(event);
+    return attempt('Renaming a project', async () => {
+      const before = library.getProject(String(id))?.name;
+      const clean = await library.renameProject(String(id), name);
+      log.info('main', `Renamed project "${before}" to "${clean}"`);
+      return { name: clean };
+    });
+  });
+
+  // The page found this project damaged when opening it.
+  ipcMain.handle('library:set-aside', (event, id) => {
+    senderWindow(event);
+    return attempt('Setting aside a damaged project', async () => {
+      const entry = await library.setAside(String(id), 'damaged (found when opening)');
+      log.warn('main', `Project "${entry.name}" was damaged and was moved to the library's Damaged folder`);
+    });
+  });
+
+  ipcMain.handle('library:trash', (event, id) => {
+    senderWindow(event);
+    return attempt('Moving a project to the trash', async () => {
+      if (tracker.isOpen(String(id))) throw new Error("A project that's open can't be moved to the trash.");
+      const entry = await library.trashProject(String(id));
+      log.info('main', `Moved "${entry.name}" to the trash`);
+    });
+  });
+
+  ipcMain.handle('library:restore', (event, id) => {
+    senderWindow(event);
+    return attempt('Restoring a project from the trash', () => library.restoreProject(String(id)));
+  });
+
+  ipcMain.handle('library:create-folder', (event, name) => {
+    senderWindow(event);
+    return attempt('Creating a folder', async () => ({ id: await library.createFolder(String(name ?? '')) }));
+  });
+
+  ipcMain.handle('library:rename-folder', (event, id, name) => {
+    senderWindow(event);
+    return attempt('Renaming a folder', () => library.renameFolder(String(id), String(name ?? '')));
+  });
+
+  ipcMain.handle('library:delete-folder', (event, id) => {
+    senderWindow(event);
+    return attempt('Deleting a folder', () => library.deleteFolder(String(id)));
+  });
+
+  ipcMain.handle('library:move-to-folder', (event, projectId, folderId) => {
+    senderWindow(event);
+    return attempt('Moving a project to a folder', () => (
+      library.moveProjectToFolder(String(projectId), folderId === null ? null : String(folderId))
+    ));
+  });
+
+  // ---- Import / export -------------------------------------------------------
+
+  ipcMain.handle('file:import', async (event) => {
     const win = senderWindow(event);
     const result = await dialog.showOpenDialog(win, {
-      title: 'Open',
+      title: 'Import .acet',
       defaultPath: app.getPath('documents'),
       filters: FILTERS,
       properties: ['openFile'],
     });
     if (result.canceled || result.filePaths.length === 0) return { canceled: true };
-    return readForPage(event.sender, result.filePaths[0]);
+    return readImport(result.filePaths[0]);
   });
 
-  ipcMain.handle('file:choose-save-path', async (event, suggestedName) => {
+  ipcMain.handle('file:choose-export-path', async (event, suggestedName) => {
     const win = senderWindow(event);
     const result = await dialog.showSaveDialog(win, {
-      title: 'Save As',
+      title: 'Export .acet',
       defaultPath: path.join(app.getPath('documents'), `${safeFileStem(suggestedName)}.${EXTENSION}`),
       filters: FILTERS,
     });
@@ -146,35 +255,41 @@ function registerIpc({ services, startupInput, onDocumentState }) {
   ipcMain.handle('file:write', async (event, token, content) => {
     senderWindow(event);
     const filePath = getWindowState(event.sender).tokens.get(token);
-    if (!filePath) return { ok: false, error: 'This file is no longer available to save to. Use Save As.' };
-    if (typeof content !== 'string') return { ok: false, error: 'Nothing to save.' };
+    if (!filePath) return { ok: false, error: 'This file is no longer available. Export again.' };
+    if (typeof content !== 'string') return { ok: false, error: 'Nothing to export.' };
     const fileName = path.basename(filePath);
     try {
       await writeFileAtomic(filePath, content);
     } catch (err) {
-      log.warn('main', `Save failed for "${fileName}" (${err.code ?? 'error'}): ${err.message}`);
+      log.warn('main', `Export failed for "${fileName}" (${err.code ?? 'error'}): ${err.message}`);
       return { ok: false, error: err.message };
     }
-    log.info('main', `Saved "${fileName}"`);
-    // Bookkeeping must never turn a successful save into a failure.
-    tracker.fileSaved(event.sender.id, filePath).catch((err) => console.warn('Recent/session update failed:', err));
+    log.info('main', `Exported "${fileName}"`);
     cleanupStaleTempFiles(path.dirname(filePath)).catch(() => {});
     return { ok: true };
   });
 
   // ---- Dialogs -------------------------------------------------------------
 
-  ipcMain.handle('dialog:confirm-unsaved', async (event, fileName) => {
+  // Autosave couldn't write the project and the user is leaving it (closing,
+  // switching project, reloading). -> 'retry' | 'proceed' | 'cancel'
+  ipcMain.handle('dialog:save-failed', async (event, { name, error, action, kept } = {}) => {
     const win = senderWindow(event);
+    const proceedLabel = { close: 'Close Anyway', reload: 'Reload Anyway' }[action] ?? 'Continue Anyway';
     const { response } = await messageBox(win, {
       type: 'warning',
-      message: `Save changes to ${String(fileName || 'Untitled')}?`,
-      detail: "Your changes will be lost if you don't save them.",
-      buttons: ['Save', "Don't Save", 'Cancel'],
+      message: `Couldn't save "${String(name || 'Untitled')}" to your library`,
+      detail: [
+        String(error || ''),
+        kept
+          ? 'If you continue, your latest changes are kept as recovery data and offered next time Acetate starts.'
+          : "If you continue, your latest changes will be lost: they couldn't be kept as recovery data either.",
+      ].filter(Boolean).join('\n\n'),
+      buttons: ['Try Again', proceedLabel, 'Cancel'],
       defaultId: 0,
       cancelId: 2,
     });
-    return ['save', 'dontSave', 'cancel'][response];
+    return ['retry', 'proceed', 'cancel'][response];
   });
 
   ipcMain.handle('dialog:message', async (event, { type, title, message, detail } = {}) => {
@@ -192,115 +307,91 @@ function registerIpc({ services, startupInput, onDocumentState }) {
   ipcMain.on('window:document-state', (event, next) => {
     const win = senderWindow(event);
     const state = getWindowState(event.sender);
-    state.dirty = Boolean(next?.dirty);
+    state.saveStatus = ['saved', 'pending', 'saving', 'failed'].includes(next?.saveStatus) ? next.saveStatus : 'saved';
     state.canUndo = Boolean(next?.canUndo);
     state.canRedo = Boolean(next?.canRedo);
-    const fileToken = typeof next?.fileToken === 'string' ? next.fileToken : null;
-    if (fileToken !== state.fileToken) {
-      state.fileToken = fileToken;
-      const filePath = fileToken ? state.tokens.get(fileToken) : null;
-      log.info('main', filePath ? `Document is now "${path.basename(filePath)}"` : 'Document is now Untitled');
-      const update = filePath ? tracker.fileOpened(event.sender.id, filePath) : tracker.fileClosed(event.sender.id);
-      update.catch((err) => console.warn('Recent/session update failed:', err));
+    const projectId = typeof next?.projectId === 'string' && library.hasProject(next.projectId) ? next.projectId : null;
+    if (projectId !== state.projectId) {
+      state.projectId = projectId;
+      state.projectName = projectId ? library.getProject(projectId).name : null;
+      log.info('main', projectId ? `Project is now "${state.projectName}"` : 'Project is now Untitled');
+      const update = projectId ? tracker.projectOpened(event.sender.id, projectId) : tracker.projectClosed(event.sender.id);
+      update.catch((err) => console.warn('Session update failed:', err));
     }
     onDocumentState(win, state);
   });
 
-  // The page calls this after the user confirmed (or there was nothing to save).
+  // The page calls this once its work is saved (or the user chose to go anyway).
   ipcMain.on('window:close', (event) => {
     const win = senderWindow(event);
     getWindowState(event.sender).allowClose = true;
     win.close();
   });
 
+  ipcMain.on('window:reload', (event) => {
+    senderWindow(event);
+    event.sender.reload();
+  });
+
   // ---- Settings ------------------------------------------------------------
 
   ipcMain.handle('settings:get', (event) => {
     senderWindow(event);
-    return settings.get();
+    return settings.getForPage();
   });
 
   ipcMain.handle('settings:update', async (event, partial) => {
     senderWindow(event);
     try {
-      return { ok: true, settings: await settings.update(partial) };
+      await settings.update(partial, { fromPage: true });
+      return { ok: true, settings: settings.getForPage() };
     } catch (err) {
       return { ok: false, error: err.message };
     }
   });
 
-  // ---- Recent files --------------------------------------------------------
+  // ---- Recovery snapshots --------------------------------------------------
 
-  ipcMain.handle('recent:list', async (event) => {
-    senderWindow(event);
-    const entries = await recent.listWithStatus();
-    return entries.map(({ id, name, lastOpenedAt, missing }) => ({ id, name, lastOpenedAt, missing }));
-  });
-
-  // -> like file:open, or { canceled: true } if the file is missing (after
-  // offering to remove it from the list).
-  ipcMain.handle('recent:open', async (event, id) => {
-    const win = senderWindow(event);
-    const entry = recent.get(id);
-    if (!entry) return { canceled: true };
-    if (!(await fileExists(entry.path))) {
-      const { response } = await messageBox(win, {
-        type: 'warning',
-        message: `Couldn't find "${entry.name}"`,
-        detail: 'It may have been moved, renamed or deleted, or it\'s on a drive that isn\'t connected.',
-        buttons: ['Remove from Recent', 'Keep in List'],
-        defaultId: 1,
-        cancelId: 1,
-      });
-      if (response === 0) await recent.remove(id);
-      return { canceled: true };
-    }
-    return readForPage(event.sender, entry.path);
-  });
-
-  ipcMain.handle('recent:remove', async (event, id) => {
-    senderWindow(event);
-    await recent.remove(String(id));
-  });
-
-  ipcMain.handle('recent:clear', async (event) => {
-    senderWindow(event);
-    await clearRecent();
-  });
-
-  // ---- Crash recovery ------------------------------------------------------
-
-  ipcMain.handle('recovery:write', async (event, content, fileToken) => {
+  ipcMain.handle('recovery:write', async (event, content, projectId, projectName) => {
     senderWindow(event);
     const state = getWindowState(event.sender);
     state.recoveryId ??= recovery.newId();
-    const originalPath = (fileToken && state.tokens.get(fileToken)) || null;
-    const fileName = originalPath ? path.basename(originalPath) : null;
+    const id = typeof projectId === 'string' && library.hasProject(projectId) ? projectId : null;
+    const name = typeof projectName === 'string' ? projectName.slice(0, 200) : null;
     try {
-      await recovery.write(state.recoveryId, { originalPath, fileName, content });
-      log.info('main', `Recovery snapshot written (${fileName ?? 'Untitled'})`);
+      await recovery.write(state.recoveryId, { projectId: id, projectName: name, content });
+      log.info('main', `Recovery snapshot written ("${name ?? 'Untitled'}")`);
       return { ok: true };
     } catch (err) {
-      log.warn('main', `Recovery snapshot failed (${fileName ?? 'Untitled'}): ${err.message}`);
+      log.warn('main', `Recovery snapshot failed ("${name ?? 'Untitled'}"): ${err.message}`);
       return { ok: false, error: err.message };
     }
   });
 
-  // Called when there are no unsaved changes left (saved, undone to the saved
-  // point) or the document was replaced after Don't Save.
+  // Called once the work is safely in the library again.
   ipcMain.handle('recovery:discard', async (event) => {
     senderWindow(event);
     const { recoveryId } = getWindowState(event.sender);
     if (!recoveryId) return;
     try {
-      if (await recovery.remove(recoveryId)) log.info('main', 'Recovery snapshot discarded (no unsaved changes left)');
+      if (await recovery.remove(recoveryId)) log.info('main', 'Recovery snapshot discarded (saved to the library)');
     } catch (err) {
       log.warn('main', 'Discarding recovery snapshot failed', err);
     }
   });
 
-  // The page restored a snapshot: it becomes this window's snapshot, so later
-  // snapshots overwrite it and saving/closing removes it.
+  // The user left a project whose work only exists as this snapshot (Close /
+  // Continue Anyway). The window forgets it, so the next project's saves
+  // can't remove it; it's offered at the next launch.
+  ipcMain.handle('recovery:release', (event) => {
+    senderWindow(event);
+    const state = getWindowState(event.sender);
+    if (state.recoveryId) log.warn('main', 'Left a project with unsaved work; its recovery snapshot is kept for next launch');
+    state.recoveryId = null;
+  });
+
+  // The page restored a snapshot: it becomes this window's snapshot, so the
+  // next successful save removes it.
   ipcMain.handle('recovery:adopt', (event, snapshotId) => {
     senderWindow(event);
     const state = getWindowState(event.sender);
@@ -343,23 +434,32 @@ function registerIpc({ services, startupInput, onDocumentState }) {
 
   // ---- Startup -------------------------------------------------------------
 
-  // Runs once per launch: offers crash recovery, then works out what to open.
-  // -> { items: [{ kind, token, fileName, content, snapshotId? }], missing: [name], notOpened: [name] }
+  // Once per launch: offers recovery, then works out what to open. A reload
+  // gets the project the page had open.
+  // -> { items: [{ kind: 'recovery' | 'import' | 'project', ... }], problems: [text],
+  //      damaged: [name], notOpened: [name], libraryError }
   ipcMain.handle('startup:begin', async (event) => {
     const win = senderWindow(event);
-    const empty = { items: [], missing: [], notOpened: [] };
-    if (startupUsed) return empty;
+    const state = getWindowState(event.sender);
+    const result = { items: [], problems: [], damaged: [], notOpened: [], libraryError: null };
+    if (startupUsed) {
+      const id = state.reopenProjectId;
+      if (id && library.hasProject(id)) await openProjectItem(id, result);
+      return result;
+    }
     startupUsed = true;
+    result.damaged = startupInput.damaged.map((d) => d.name);
+    result.libraryError = startupInput.libraryError;
 
     const snapshots = await recovery.list();
     let restoreRecovery = false;
     if (snapshots.length > 0) {
-      log.warn('main', `Found ${snapshots.length} recovery snapshot(s): Acetate didn't close properly last time`);
+      log.warn('main', `Found ${snapshots.length} recovery snapshot(s): work that wasn't saved to the library last time`);
       await whenShown(win);
-      const names = snapshots.map((s) => `• ${s.fileName ?? 'Untitled'} (${new Date(s.writtenAt).toLocaleString()})`);
+      const names = snapshots.map((s) => `• ${s.projectName ?? 'Untitled'} (${new Date(s.writtenAt).toLocaleString()})`);
       const { response } = await messageBox(win, {
         type: 'warning',
-        message: "Acetate didn't close properly. Restore your unsaved work?",
+        message: "Some work wasn't saved to your library last time. Restore it?",
         detail: names.join('\n'),
         buttons: ['Restore', 'Discard'],
         defaultId: 0,
@@ -376,43 +476,48 @@ function registerIpc({ services, startupInput, onDocumentState }) {
       lastSession: startupInput.lastSession,
       startupBehavior: settings.get().startupBehavior,
       requestedFile: startupInput.requestedFile,
-      exists: (p) => fileExists(p),
+      projectExists: (id) => library.hasProject(id),
     });
 
-    const result = { ...empty, missing: plan.missing.map((p) => path.basename(p)) };
-    if (result.missing.length) log.warn('main', `Last-session file(s) not found: ${result.missing.join(', ')}`);
-    // One document per window until tabs (prompt 09): open the first, list the rest.
+    // One project per window until tabs (prompt 09): open the first, list the rest.
     const [first, ...rest] = plan.open;
-    result.notOpened = rest.map((item) => (item.path ? path.basename(item.path) : 'Untitled (recovered)'));
+    result.notOpened = rest.map((item) => {
+      if (item.kind === 'import') return path.basename(item.path);
+      const snap = snapshots.find((s) => s.id === item.snapshotId);
+      return library.getProject(item.projectId)?.name ?? (snap ? `${snap.projectName ?? 'Untitled'} (recovered)` : 'A project');
+    });
     if (first?.kind === 'recovery') {
       try {
         const snap = await recovery.read(first.snapshotId);
-        getWindowState(event.sender).startupSnapshotIds.add(snap.id);
+        state.startupSnapshotIds.add(snap.id);
+        const projectId = snap.projectId && library.hasProject(snap.projectId) ? snap.projectId : null;
         result.items.push({
-          kind: 'recovery',
-          snapshotId: snap.id,
-          token: snap.originalPath ? issueToken(event.sender, snap.originalPath) : null,
-          fileName: snap.originalPath ? path.basename(snap.originalPath) : null,
-          content: snap.content,
+          kind: 'recovery', snapshotId: snap.id, projectId, name: snap.projectName, content: snap.content,
         });
       } catch (err) {
         log.error('main', 'Reading recovery snapshot failed', err);
-        result.missing.push('Unsaved work (the recovery snapshot was unreadable)');
+        result.problems.push('Unsaved work (the recovery snapshot was unreadable)');
       }
-    } else if (first?.kind === 'file') {
-      const read = await readForPage(event.sender, first.path);
-      if (read.ok) result.items.push({ kind: 'file', token: read.token, fileName: read.fileName, content: read.content });
-      else result.missing.push(read.fileName);
+    } else if (first?.kind === 'import') {
+      const read = await readImport(first.path);
+      if (read.ok) result.items.push({ kind: 'import', fileName: read.fileName, content: read.content });
+      else result.problems.push(`${read.fileName} (${read.error})`);
+    } else if (first?.kind === 'project') {
+      await openProjectItem(first.projectId, result);
     }
     return result;
   });
 
-  async function clearRecent() {
-    await recent.clear();
-    app.clearRecentDocuments();
+  async function openProjectItem(id, result) {
+    try {
+      result.items.push({ kind: 'project', ...(await library.readProject(id)) });
+    } catch (err) {
+      log.warn('main', `Couldn't open a last-session project: ${err.message}`);
+      result.problems.push(`${library.getProject(id)?.name ?? 'A project'} (${err.message})`);
+    }
   }
 
-  return { clearRecent, readForPage };
+  return { readImport };
 }
 
 module.exports = { registerIpc, getWindowState, peekWindowState, resetWindowState, forgetWindowState };

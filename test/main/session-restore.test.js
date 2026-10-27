@@ -1,155 +1,149 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import trackerModule from '../../src/main/session-tracker.js';
 import startupModule from '../../src/main/startup.js';
 import appStateModule from '../../src/main/app-state.js';
-import recentModule from '../../src/main/recent-files.js';
-import fileIo from '../../src/main/file-io.js';
 import pathsModule from '../../src/main/paths.js';
+import path from 'node:path';
 import { makeTempDir, removeDir } from './helpers.js';
 
 const { SessionTracker } = trackerModule;
 const { planStartup } = startupModule;
 const { AppStateStore } = appStateModule;
-const { RecentFiles } = recentModule;
 const { acetFileFromArgv } = pathsModule;
 
+const A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const C = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
 let dir;
-let files;
-beforeEach(async () => {
-  dir = await makeTempDir();
-  files = {};
-  for (const name of ['A', 'B', 'C']) {
-    files[name] = path.join(dir, `${name}.acet`);
-    await fs.writeFile(files[name], '{}');
-  }
-});
+beforeEach(async () => { dir = await makeTempDir(); });
 afterEach(async () => { await removeDir(dir); });
+
+// A stand-in for the library: records markOpened calls.
+function fakeLibrary() {
+  const opened = [];
+  return { opened, markOpened: async (id) => { opened.push(id); } };
+}
 
 async function setup() {
   const appState = new AppStateStore({ dir });
-  const recent = new RecentFiles({ dir });
-  await Promise.all([appState.load(), recent.load()]);
-  const osRecent = [];
-  const tracker = new SessionTracker({ appState, recent, addRecentDocument: (p) => osRecent.push(p) });
-  return { appState, recent, tracker, osRecent };
+  await appState.load();
+  const library = fakeLibrary();
+  const tracker = new SessionTracker({ appState, library });
+  return { appState, library, tracker };
 }
 
-const sessionPaths = (appState) => appState.lastSession.files.map((f) => f.path);
-const exists = (p) => fileIo.fileExists(p);
+const sessionIds = (appState) => appState.lastSession.projects.map((p) => p.id);
 
 // ---- Session tracking ------------------------------------------------------
 
-test('opening a file updates the session, recent files and the Windows list', async () => {
-  const { appState, recent, tracker, osRecent } = await setup();
-  await tracker.fileOpened(1, files.A);
-  assert.deepEqual(sessionPaths(appState), [files.A]);
-  assert.equal(recent.list()[0].path, files.A);
-  assert.deepEqual(osRecent, [files.A]);
+test('opening a project updates the session and its last-opened time', async () => {
+  const { appState, library, tracker } = await setup();
+  await tracker.projectOpened(1, A);
+  assert.deepEqual(sessionIds(appState), [A]);
+  assert.deepEqual(library.opened, [A]);
+  assert.equal(tracker.isOpen(A), true);
+  assert.equal(tracker.isOpen(B), false);
 });
 
-test('switching to another file replaces it in this window', async () => {
+test('switching to another project replaces it in this window', async () => {
   const { appState, tracker } = await setup();
-  await tracker.fileOpened(1, files.A);
-  await tracker.fileOpened(1, files.B);
-  assert.deepEqual(sessionPaths(appState), [files.B]);
+  await tracker.projectOpened(1, A);
+  await tracker.projectOpened(1, B);
+  assert.deepEqual(sessionIds(appState), [B]);
+  assert.equal(tracker.isOpen(A), false);
 });
 
-test('saving (including Save As to a new file) updates the session and recents', async () => {
-  const { appState, recent, tracker } = await setup();
-  await tracker.fileSaved(1, files.C);
-  assert.deepEqual(sessionPaths(appState), [files.C]);
-  assert.equal(recent.list()[0].path, files.C);
-});
-
-test('closing the file (New) removes it from the session', async () => {
+test('closing the project (New) removes it from the session', async () => {
   const { appState, tracker } = await setup();
-  await tracker.fileOpened(1, files.A);
-  await tracker.fileClosed(1);
-  assert.deepEqual(sessionPaths(appState), []);
+  await tracker.projectOpened(1, A);
+  await tracker.projectClosed(1);
+  assert.deepEqual(sessionIds(appState), []);
 });
 
 test('quit records what is open, and it survives to the next launch', async () => {
   const { tracker } = await setup();
-  await tracker.fileOpened(1, files.B);
+  await tracker.projectOpened(1, B);
   await tracker.quit();
   const next = new AppStateStore({ dir });
   await next.load();
-  assert.deepEqual(sessionPaths(next), [files.B]);
+  assert.deepEqual(sessionIds(next), [B]);
 });
 
 test('the session is a list (ready for tabs), without duplicates', async () => {
   const { appState, tracker } = await setup();
-  await tracker.fileOpened(1, files.A);
-  await tracker.fileOpened(2, files.B);
-  await tracker.fileOpened(3, files.A);
-  assert.deepEqual(sessionPaths(appState), [files.A, files.B]);
+  await tracker.projectOpened(1, A);
+  await tracker.projectOpened(2, B);
+  await tracker.projectOpened(3, A);
+  assert.deepEqual(sessionIds(appState), [A, B]);
 });
 
 // ---- Startup plan ------------------------------------------------------------
 
-const session = (...paths) => ({ files: paths.map((p) => ({ path: p })), activeIndex: 0 });
+const inLibrary = (...ids) => (id) => ids.includes(id);
+const session = (...ids) => ({ projects: ids.map((id) => ({ id })), activeIndex: 0 });
 
 test('restoreSession reopens the last session in order, active first', async () => {
   const plan = await planStartup({
-    lastSession: { files: [{ path: files.A }, { path: files.B }], activeIndex: 1 },
-    exists,
+    lastSession: { projects: [{ id: A }, { id: B }], activeIndex: 1 },
+    projectExists: inLibrary(A, B),
   });
-  assert.deepEqual(plan.open, [{ kind: 'file', path: files.B }, { kind: 'file', path: files.A }]);
-  assert.deepEqual(plan.missing, []);
+  assert.deepEqual(plan.open, [{ kind: 'project', projectId: B }, { kind: 'project', projectId: A }]);
 });
 
-test('missing session files are skipped and reported; the rest still open', async () => {
-  const gone = path.join(dir, 'Gone.acet');
-  const plan = await planStartup({ lastSession: session(files.A, gone, files.B), exists });
-  assert.deepEqual(plan.open.map((i) => i.path), [files.A, files.B]);
-  assert.deepEqual(plan.missing, [gone]);
+test('projects no longer in the library (trashed) are skipped silently', async () => {
+  const plan = await planStartup({ lastSession: session(A, B, C), projectExists: inLibrary(A, C) });
+  assert.deepEqual(plan.open.map((i) => i.projectId), [A, C]);
 });
 
 test('"launcher" mode starts empty', async () => {
-  const plan = await planStartup({ lastSession: session(files.A), startupBehavior: 'launcher', exists });
-  assert.deepEqual(plan, { open: [], missing: [] });
+  const plan = await planStartup({ lastSession: session(A), startupBehavior: 'launcher', projectExists: inLibrary(A) });
+  assert.deepEqual(plan, { open: [] });
 });
 
-test('recovery comes first, and a file it covers is not opened twice', async () => {
+test('recovery comes first, and a project it covers is not opened twice', async () => {
   const snapshots = [
-    { id: 's-old', writtenAt: '2026-10-25T10:00:00.000Z', originalPath: null },
-    { id: 's-new', writtenAt: '2026-10-25T11:00:00.000Z', originalPath: files.A.toUpperCase() },
+    { id: 's-old', writtenAt: '2026-10-25T10:00:00.000Z', projectId: null },
+    { id: 's-new', writtenAt: '2026-10-25T11:00:00.000Z', projectId: A },
   ];
-  const plan = await planStartup({ snapshots, restoreRecovery: true, lastSession: session(files.A, files.B), exists });
+  const plan = await planStartup({
+    snapshots, restoreRecovery: true, lastSession: session(A, B), projectExists: inLibrary(A, B),
+  });
   assert.deepEqual(plan.open, [
-    { kind: 'recovery', snapshotId: 's-new', path: files.A.toUpperCase() },
-    { kind: 'recovery', snapshotId: 's-old', path: null },
-    { kind: 'file', path: files.B },
+    { kind: 'recovery', snapshotId: 's-new', projectId: A },
+    { kind: 'recovery', snapshotId: 's-old', projectId: null },
+    { kind: 'project', projectId: B },
   ]);
 });
 
-test('if recovery is discarded, the session files open from disk as normal', async () => {
-  const snapshots = [{ id: 's', writtenAt: '2026-10-25T11:00:00.000Z', originalPath: files.A }];
-  const plan = await planStartup({ snapshots, restoreRecovery: false, lastSession: session(files.A), exists });
-  assert.deepEqual(plan.open, [{ kind: 'file', path: files.A }]);
+test('if recovery is discarded, the session projects open as normal', async () => {
+  const snapshots = [{ id: 's', writtenAt: '2026-10-25T11:00:00.000Z', projectId: A }];
+  const plan = await planStartup({ snapshots, restoreRecovery: false, lastSession: session(A), projectExists: inLibrary(A) });
+  assert.deepEqual(plan.open, [{ kind: 'project', projectId: A }]);
 });
 
-test('two snapshots of the same file: only the newest is restored', async () => {
+test('two snapshots of the same project: only the newest is restored', async () => {
   const snapshots = [
-    { id: 'old', writtenAt: '2026-10-25T10:00:00.000Z', originalPath: files.A },
-    { id: 'new', writtenAt: '2026-10-25T11:00:00.000Z', originalPath: files.A },
+    { id: 'old', writtenAt: '2026-10-25T10:00:00.000Z', projectId: A },
+    { id: 'new', writtenAt: '2026-10-25T11:00:00.000Z', projectId: A },
   ];
-  const plan = await planStartup({ snapshots, restoreRecovery: true, exists });
+  const plan = await planStartup({ snapshots, restoreRecovery: true, projectExists: inLibrary(A) });
   assert.deepEqual(plan.open.map((i) => i.snapshotId), ['new']);
 });
 
 test('recovery still happens in "launcher" mode', async () => {
-  const snapshots = [{ id: 's', writtenAt: '2026-10-25T11:00:00.000Z', originalPath: null }];
-  const plan = await planStartup({ snapshots, restoreRecovery: true, startupBehavior: 'launcher', lastSession: session(files.A), exists });
-  assert.deepEqual(plan.open, [{ kind: 'recovery', snapshotId: 's', path: null }]);
+  const snapshots = [{ id: 's', writtenAt: '2026-10-25T11:00:00.000Z', projectId: null }];
+  const plan = await planStartup({
+    snapshots, restoreRecovery: true, startupBehavior: 'launcher', lastSession: session(A), projectExists: inLibrary(A),
+  });
+  assert.deepEqual(plan.open, [{ kind: 'recovery', snapshotId: 's', projectId: null }]);
 });
 
-test('a file passed on the command line opens instead of the session', async () => {
-  const plan = await planStartup({ requestedFile: files.C, lastSession: session(files.A), exists });
-  assert.deepEqual(plan.open, [{ kind: 'file', path: files.C }]);
+test('an .acet passed on the command line is imported instead of restoring the session', async () => {
+  const file = 'C:\\Designs\\Poster.acet';
+  const plan = await planStartup({ requestedFile: file, lastSession: session(A), projectExists: inLibrary(A) });
+  assert.deepEqual(plan.open, [{ kind: 'import', path: file }]);
 });
 
 test('acetFileFromArgv finds an .acet path and ignores switches', () => {

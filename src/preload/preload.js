@@ -17,30 +17,47 @@ function subscribe(channel, callback, map = (...args) => args) {
   return () => ipcRenderer.removeListener(channel, listener);
 }
 
+const idOrNull = (id) => (id === null || id === undefined ? null : String(id));
+
 // The page's only way to reach the main process. Keep it small and specific:
-// no general file access, no raw ipcRenderer. Files are referred to by opaque
-// tokens (or recent-file ids) the main process hands out, never by path.
+// no general file access, no raw ipcRenderer. Library projects are referred to
+// by id and exported files by opaque tokens, never by path.
 contextBridge.exposeInMainWorld('acetate', {
   version: readVersion(),
 
-  files: {
-    // Shows the Open dialog and reads the file.
-    // -> { canceled: true } | { ok: true, token, fileName, content } | { ok: false, fileName, error }
-    open: () => ipcRenderer.invoke('file:open'),
-    // Shows the Save As dialog. -> { canceled: true } | { ok: true, token, fileName }
-    chooseSavePath: (suggestedName) => ipcRenderer.invoke('file:choose-save-path', String(suggestedName ?? '')),
-    // Safely writes text to a file the user picked. -> { ok: true } | { ok: false, error }
-    write: (token, content) => ipcRenderer.invoke('file:write', String(token), content),
+  library: {
+    // -> { projects: [{ id, name, folderId, createdAt, modifiedAt, lastOpenedAt }],
+    //      folders: [{ id, name, createdAt }], trash: [{ ...project, trashedAt }] }
+    list: () => ipcRenderer.invoke('library:list'),
+    // -> { ok: true, id, name, content, images: { hash: Uint8Array } } | { ok: false, error }
+    open: (id) => ipcRenderer.invoke('library:open', String(id)),
+    // Writes project.json and any new images. id null creates the project.
+    // -> { ok: true, id } | { ok: false, error }
+    save: (id, { name, savedAt, content, images }) => ipcRenderer.invoke('library:save', idOrNull(id), {
+      name: String(name ?? ''), savedAt: String(savedAt ?? ''), content, images: images ?? {},
+    }),
+    // Renames a project (not a design edit). -> { ok: true, name } | { ok: false, error }
+    rename: (id, name) => ipcRenderer.invoke('library:rename', String(id), String(name ?? '')),
+    // A project found damaged when opening: moved to the library's Damaged folder.
+    setAside: (id) => ipcRenderer.invoke('library:set-aside', String(id)),
+    trash: (id) => ipcRenderer.invoke('library:trash', String(id)),
+    restore: (id) => ipcRenderer.invoke('library:restore', String(id)),
+    // Folders (no UI yet). Each -> { ok: true, ... } | { ok: false, error }
+    createFolder: (name) => ipcRenderer.invoke('library:create-folder', String(name ?? '')),
+    renameFolder: (id, name) => ipcRenderer.invoke('library:rename-folder', String(id), String(name ?? '')),
+    deleteFolder: (id) => ipcRenderer.invoke('library:delete-folder', String(id)),
+    moveToFolder: (projectId, folderId) => ipcRenderer.invoke('library:move-to-folder', String(projectId), idOrNull(folderId)),
+    onChange: (callback) => subscribe('library-changed', callback, () => []),
   },
 
-  recent: {
-    // -> [{ id, name, lastOpenedAt, missing }], newest first
-    list: () => ipcRenderer.invoke('recent:list'),
-    // -> like files.open, or { canceled: true } if the file is missing
-    open: (id) => ipcRenderer.invoke('recent:open', String(id)),
-    remove: (id) => ipcRenderer.invoke('recent:remove', String(id)),
-    clear: () => ipcRenderer.invoke('recent:clear'),
-    onChange: (callback) => subscribe('recent-changed', callback, () => []),
+  files: {
+    // Shows the Import dialog and reads the .acet file.
+    // -> { canceled: true } | { ok: true, fileName, content } | { ok: false, fileName, error }
+    import: () => ipcRenderer.invoke('file:import'),
+    // Shows the Export dialog. -> { canceled: true } | { ok: true, token, fileName }
+    chooseExportPath: (suggestedName) => ipcRenderer.invoke('file:choose-export-path', String(suggestedName ?? '')),
+    // Safely writes text to a file the user picked. -> { ok: true } | { ok: false, error }
+    write: (token, content) => ipcRenderer.invoke('file:write', String(token), content),
   },
 
   settings: {
@@ -51,11 +68,14 @@ contextBridge.exposeInMainWorld('acetate', {
   },
 
   recovery: {
-    // Writes this window's crash-recovery snapshot (.acet text). fileToken is
-    // the open file's token, or null for an Untitled document.
-    write: (content, fileToken) => ipcRenderer.invoke('recovery:write', content, fileToken ?? null),
-    // Deletes this window's snapshot (saved, discarded, or no unsaved changes left).
+    // Writes this window's recovery snapshot (.acet text) when the library
+    // can't be written. projectId null for a project not created yet.
+    write: (content, projectId, projectName) => ipcRenderer.invoke('recovery:write', content, idOrNull(projectId), projectName ?? null),
+    // Deletes this window's snapshot (the work is in the library again).
     discard: () => ipcRenderer.invoke('recovery:discard'),
+    // Leaves this window's snapshot on disk for the next launch (the user
+    // moved on from work that couldn't be saved).
+    release: () => ipcRenderer.invoke('recovery:release'),
     // After restoring a snapshot at startup, make it this window's snapshot.
     adopt: (snapshotId) => ipcRenderer.invoke('recovery:adopt', String(snapshotId)),
   },
@@ -76,30 +96,35 @@ contextBridge.exposeInMainWorld('acetate', {
   },
 
   startup: {
-    // Once per launch: offers crash recovery and returns what to open.
-    // -> { items: [{ kind: 'recovery' | 'file', token, fileName, content, snapshotId? }], missing: [name], notOpened: [name] }
+    // Once per launch: offers recovery and returns what to open.
+    // -> { items: [{ kind: 'recovery' | 'import' | 'project', ... }], problems, damaged, notOpened, libraryError }
     begin: () => ipcRenderer.invoke('startup:begin'),
   },
 
   dialogs: {
-    // -> 'save' | 'dontSave' | 'cancel'
-    confirmUnsaved: (fileName) => ipcRenderer.invoke('dialog:confirm-unsaved', String(fileName ?? '')),
+    // Autosave failed and the user is leaving the project.
+    // -> 'retry' | 'proceed' | 'cancel'
+    saveFailed: ({ name, error, action, kept } = {}) => ipcRenderer.invoke('dialog:save-failed', {
+      name: String(name ?? ''), error: String(error ?? ''), action: String(action ?? ''), kept: Boolean(kept),
+    }),
     showMessage: ({ type, title, message, detail } = {}) => ipcRenderer.invoke('dialog:message', { type, title, message, detail }),
     showError: ({ title, message, detail } = {}) => ipcRenderer.invoke('dialog:message', { type: 'error', title, message, detail }),
   },
 
   window: {
-    // Lets main grey out Undo/Redo, know whether closing needs a prompt, and
-    // track which file is open (recent files, last session).
-    setDocumentState: ({ dirty, canUndo, canRedo, fileToken } = {}) => {
+    // Lets main grey out Undo/Redo, know whether closing must wait for a
+    // save, and track which project is open (Open Recent, last session).
+    setDocumentState: ({ saveStatus, canUndo, canRedo, projectId } = {}) => {
       ipcRenderer.send('window:document-state', {
-        dirty: Boolean(dirty), canUndo: Boolean(canUndo), canRedo: Boolean(canRedo), fileToken: fileToken ?? null,
+        saveStatus: String(saveStatus ?? 'saved'), canUndo: Boolean(canUndo), canRedo: Boolean(canRedo), projectId: idOrNull(projectId),
       });
     },
     // Closes the window without asking again.
     close: () => ipcRenderer.send('window:close'),
+    // Reloads the page (after it has saved).
+    reload: () => ipcRenderer.send('window:reload'),
   },
 
-  // Menu commands and close requests from main: callback(command, payload).
+  // Menu commands and requests from main: callback(command, payload).
   onCommand: (callback) => subscribe('command', callback, (command, payload) => [String(command), payload ?? null]),
 });

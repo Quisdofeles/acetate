@@ -22,7 +22,7 @@ import { validateDocument } from './validate.js';
 // How many undo steps are kept. Older steps drop off the bottom.
 export const HISTORY_LIMIT = 200;
 
-export const SESSION_EVENTS = Object.freeze(['change', 'history', 'dirty', 'saved']);
+export const SESSION_EVENTS = Object.freeze(['change', 'history', 'dirty', 'saved', 'renamed']);
 
 export class DocumentSession {
   #doc;
@@ -107,6 +107,16 @@ export class DocumentSession {
     this.#savedId = position;
     this.#emit('saved', { savedAt: this.#doc.modifiedAt, name: this.#doc.name });
     this.#notify(null);
+  }
+
+  // Renames the document outside the undo history: the name belongs to the
+  // project (the library), not the design, so it isn't an undo step and
+  // doesn't make the document unsaved. Fires 'renamed' { name }.
+  rename(name) {
+    if (typeof name !== 'string' || name.trim() === '') throw new ModelError('name must be a non-empty string');
+    if (name === this.#doc.name) return;
+    this.#doc.name = name;
+    this.#emit('renamed', { name });
   }
 
   // Asset hashes needed by the document OR by anything undo/redo could bring
