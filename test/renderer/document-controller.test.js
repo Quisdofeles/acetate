@@ -28,7 +28,7 @@ afterEach(async () => {
   await removeDir(dir);
 });
 
-async function setup() {
+async function setup({ openNew = true } = {}) {
   const library = new Library({ dir });
   await library.load();
   const control = {
@@ -53,6 +53,7 @@ async function setup() {
         try { return { ok: true, name: await library.renameProject(id, name) }; } catch (err) { return { ok: false, error: err.message }; }
       },
     },
+    // (library.save also takes folderId: the stand-in passes the payload straight through.)
     files: {
       import: async () => control.nextImport,
       chooseExportPath: async (name) => ({ ok: true, token: 'export-token', fileName: `${name}.acet` }),
@@ -82,6 +83,8 @@ async function setup() {
     },
   };
   const controller = new DocumentController(api);
+  // Most tests start where File → New leaves you: an open, untitled project.
+  if (openNew) await controller.newProject();
   return { library, controller, control, log };
 }
 
@@ -140,6 +143,48 @@ test('import copies the .acet into the library as a new project; importing twice
   assert.notEqual(a.id, b.id, 'separate documents');
   assert.equal(a.pages[0].children[0].name, 'Photo');
   assert.equal(Object.keys(a.assets).length, 1, 'the embedded image became an image file');
+});
+
+test('import from the launcher adds the project in the folder shown, without opening it', async () => {
+  const { library, controller, control } = await setup({ openNew: false });
+  const folderId = await library.createFolder('Clients');
+  const events = [];
+  controller.onActivity((event) => events.push(`${event.kind}:${event.phase}${event.phase === 'end' ? `:${event.ok}` : ''}`));
+  control.nextImport = { ok: true, fileName: 'Poster.acet', content: await acetFile() };
+  const id = await controller.importFile({ open: false, folderId });
+  assert.ok(id);
+  assert.equal(controller.isOpen, false, 'not opened');
+  assert.equal(controller.view, 'launcher');
+  assert.equal(library.getProject(id).folderId, folderId);
+  assert.equal(library.getProject(id).name, 'Poster');
+  assert.equal(Object.keys((await readFromLibrary(library, id)).assets).length, 1, 'with its image');
+  assert.deepEqual(events, ['import:start', 'import:end:true']);
+});
+
+test('dropped .acet files are imported together; a bad one is reported and the rest still land', async () => {
+  const { library, controller, log } = await setup({ openNew: false });
+  const events = [];
+  controller.onActivity((event) => events.push(`${event.kind}:${event.phase}`));
+  const ids = await controller.importFiles([
+    { fileName: 'One.acet', content: await acetFile('One') },
+    { fileName: 'Broken.acet', content: '{ nope' },
+    { fileName: 'Two.acet', content: await acetFile('Two') },
+  ]);
+  assert.equal(ids.length, 2);
+  assert.deepEqual(library.list().projects.map((p) => p.name).sort(), ['One', 'Two']);
+  assert.match(log.dialogs.at(-1).title, /Broken\.acet/);
+  assert.deepEqual(events, ['import:start', 'import:end'], 'one piece of work, start to end');
+});
+
+test('export tells activity listeners when it starts and ends', async () => {
+  const { controller, log } = await setup();
+  addShape(controller);
+  const events = [];
+  controller.onActivity((event) => events.push(event));
+  await controller.exportFile();
+  assert.ok(log.exported['export-token']);
+  assert.deepEqual(events.map((e) => `${e.kind}:${e.phase}`), ['export:start', 'export:end']);
+  assert.equal(events[1].ok, true);
 });
 
 test('importing a bad file shows the reason and leaves the open project alone', async () => {
@@ -284,6 +329,126 @@ test('renaming a project that is not in the library yet: it is created with that
   addShape(controller);
   await controller.saveNow();
   assert.equal(library.getProject(controller.projectId).name, 'Fresh idea');
+});
+
+// ---- Launcher (prompt 06) ------------------------------------------------------------
+
+test('with nothing open the window shows the launcher; nothing reaches the library', async () => {
+  const { library, controller, log } = await setup({ openNew: false });
+  assert.equal(controller.view, 'launcher');
+  assert.equal(controller.isOpen, false);
+  assert.equal(globalThis.document.title, 'Acetate — Home');
+  assert.equal(log.states.at(-1).projectOpen, false);
+  assert.equal(log.states.at(-1).view, 'launcher');
+  await controller.closeProject(); // nothing to close
+  assert.deepEqual(library.list().projects, []);
+});
+
+test('Home keeps the project open behind the launcher; undo waits for the project view', async () => {
+  const { controller, log } = await setup();
+  addShape(controller);
+  await controller.saveNow();
+  const id = controller.projectId;
+  controller.goHome();
+  assert.equal(controller.view, 'launcher');
+  assert.equal(controller.isOpen, true);
+  assert.equal(controller.isProjectOpen(id), true);
+  assert.equal(globalThis.document.title, 'Acetate — Home');
+  assert.equal(log.states.at(-1).canUndo, false, 'Undo is greyed out on the launcher');
+  assert.equal(log.states.at(-1).projectId, id, 'still open: main keeps it out of the trash');
+  controller.undo();
+  assert.equal(controller.session.document.pages[0].children.length, 1, 'undo did nothing on the launcher');
+
+  await controller.openProject(id); // opening it again just shows it
+  assert.equal(controller.view, 'project');
+  assert.equal(controller.session.canUndo, true, 'same session, history intact');
+});
+
+test('Close Project saves, closes and shows the launcher', async () => {
+  const { library, controller, log } = await setup();
+  addShape(controller); // pending
+  const states = log.states.length;
+  await controller.closeProject();
+  assert.equal(controller.view, 'launcher');
+  assert.equal(controller.isOpen, false);
+  assert.equal(library.list().projects.length, 1, 'saved before closing');
+  assert.equal(log.states.at(-1).projectId, null);
+  assert.ok(log.states.length > states);
+});
+
+test('New inside a folder view creates the project in that folder on its first change', async () => {
+  const { library, controller } = await setup({ openNew: false });
+  const folderId = await library.createFolder('Clients');
+  await controller.newProject({ folderId });
+  assert.equal(controller.view, 'project');
+  addShape(controller);
+  await controller.saveNow();
+  assert.equal(library.getProject(controller.projectId).folderId, folderId);
+});
+
+test('renaming from the launcher: the open project hears it, others change in the library only', async () => {
+  const { library, controller, log } = await setup();
+  addShape(controller);
+  await controller.saveNow();
+  const open = controller.projectId;
+  await controller.newProject();
+  addShape(controller);
+  await controller.saveNow();
+  const other = controller.projectId;
+  await controller.openProject(open);
+  controller.goHome();
+
+  assert.equal(await controller.renameLibraryProject(open, 'Poster'), true);
+  assert.equal(controller.session.document.name, 'Poster', 'the open session is renamed too');
+  assert.equal(library.getProject(open).name, 'Poster');
+  assert.equal(await controller.renameLibraryProject(other, ' Flyer '), true);
+  assert.equal(library.getProject(other).name, 'Flyer');
+  assert.equal(controller.session.document.name, 'Poster');
+  assert.equal(await controller.renameLibraryProject(other, ''), false);
+  assert.match(log.dialogs.at(-1).message, /can't be empty/);
+  assert.equal(library.getProject(other).name, 'Flyer');
+});
+
+test('Duplicate from the launcher copies a project that is not open, into the same folder, without opening it', async () => {
+  const { library, controller } = await setup();
+  await controller.importFromSystem({ ok: true, fileName: 'Poster.acet', content: await acetFile() });
+  const original = controller.projectId;
+  const folderId = await library.createFolder('Clients');
+  await library.moveProjectToFolder(original, folderId);
+  await controller.closeProject();
+
+  const copy = await controller.duplicateLibraryProject(original, { folderId });
+  assert.ok(copy);
+  assert.equal(controller.isOpen, false, 'not opened');
+  assert.equal(library.getProject(copy).name, 'Poster copy');
+  assert.equal(library.getProject(copy).folderId, folderId);
+  const a = await readFromLibrary(library, original);
+  const b = await readFromLibrary(library, copy);
+  assert.notEqual(a.id, b.id, 'a separate document');
+  assert.deepEqual(b.pages, a.pages);
+  assert.equal(Object.keys(b.assets).length, 1, 'images copied');
+});
+
+test('Duplicate of the open project copies its latest state', async () => {
+  const { library, controller } = await setup();
+  addShape(controller, 'Saved');
+  await controller.saveNow();
+  addShape(controller, 'Pending'); // not saved yet
+  const copy = await controller.duplicateLibraryProject(controller.projectId);
+  const doc = await readFromLibrary(library, copy);
+  assert.deepEqual(doc.pages[0].children.map((n) => n.name), ['Saved', 'Pending']);
+  assert.notEqual(controller.projectId, copy, 'the original stays open');
+});
+
+test('Export from the launcher writes a project that is not open', async () => {
+  const { controller, log } = await setup();
+  await controller.importFromSystem({ ok: true, fileName: 'Poster.acet', content: await acetFile() });
+  const id = controller.projectId;
+  await controller.closeProject();
+  await controller.exportLibraryProject(id);
+  const { document } = await parseDocumentFile(log.exported['export-token']);
+  assert.equal(document.name, 'Poster');
+  assert.equal(document.pages[0].children[0].name, 'Photo');
 });
 
 // ---- Closing / reloading -----------------------------------------------------------

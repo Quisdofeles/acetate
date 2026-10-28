@@ -5,7 +5,7 @@
 //
 //   <library>/
 //     library.json                 the index (see library-index.js): what the app reads
-//     folders.json                 recovery copy of the folder list (names, order)
+//     folders.json                 recovery copy of the folder list (names, nesting, order, pattern)
 //     Projects/<project id>/
 //       project.json               the design (see src/core/project-format.js)
 //       meta.json                  recovery copy of this project's index entry
@@ -56,7 +56,22 @@ function readMetaFile(text) {
   if (typeof m.name === 'string' && m.name.trim()) out.name = m.name;
   if (m.folderId === null || isId(m.folderId)) out.folderId = m.folderId;
   for (const key of ['createdAt', 'lastOpenedAt', 'trashedAt']) if (isIso(m[key])) out[key] = m[key];
+  if (typeof m.rank === 'number' && Number.isFinite(m.rank)) out.rank = m.rank;
   return out;
+}
+
+// What the launcher's tile shows of a design: how many pages, and the size
+// of the first top-level frame on the first page (its preview takes those
+// proportions). -> { pageCount, frame: { width, height } | null }
+function summarizeDocument(doc) {
+  const pages = isPlainObject(doc) && Array.isArray(doc.pages) ? doc.pages : [];
+  const children = isPlainObject(pages[0]) && Array.isArray(pages[0].children) ? pages[0].children : [];
+  const first = children.find((n) => isPlainObject(n) && n.type === 'frame');
+  const isSize = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
+  return {
+    pageCount: pages.length > 0 ? pages.length : null,
+    frame: first && isSize(first.width) && isSize(first.height) ? { width: first.width, height: first.height } : null,
+  };
 }
 
 // Reads just enough of project.json to list the project. Throws if it isn't
@@ -73,6 +88,7 @@ function readProjectMeta(text) {
     createdAt: doc.createdAt,
     modifiedAt: typeof file.savedAt === 'string' ? file.savedAt : doc.modifiedAt,
     assetHashes: isPlainObject(file.assets) ? Object.keys(file.assets).filter((h) => HASH_PATTERN.test(h)) : [],
+    ...summarizeDocument(doc),
   };
 }
 
@@ -172,11 +188,27 @@ class Library extends EventEmitter {
       createdAt: m.createdAt,
       modifiedAt: m.modifiedAt,
       lastOpenedAt: m.lastOpenedAt ?? m.modifiedAt,
+      pageCount: m.pageCount,
+      frame: m.frame,
+      rank: m.rank ?? null,
     });
     data.projects = await reconcile(this.projectsDir, data.projects, entryFrom);
     data.trash = await reconcile(this.trashDir, data.trash, (id, m) => ({
       ...entryFrom(id, m), trashedAt: m.trashedAt ?? m.modifiedAt,
     }));
+    // Entries from before the index held a summary (prompt 06) get one, once.
+    for (const [dir, entries] of [[this.projectsDir, data.projects], [this.trashDir, data.trash]]) {
+      for (const entry of entries) {
+        if (entry.pageCount != null) continue;
+        try {
+          Object.assign(entry, summarizeDocument(JSON.parse(
+            (await this.#fsImpl.readFile(path.join(dir, entry.id, PROJECT_FILE), 'utf8')).replace(/^﻿/, ''),
+          ).document));
+        } catch {
+          // Unreadable: opening it reports that. The tile shows a neutral preview.
+        }
+      }
+    }
     if (JSON.stringify(data) !== before || indexLost) {
       await this.#index.replace(data).catch((err) => console.warn('Library: updating the index failed:', err.message));
     }
@@ -229,8 +261,9 @@ class Library extends EventEmitter {
   // then project.json, then the index. id null creates a new project, named
   // `name`; after that the name belongs to the library (renameProject), so
   // later saves don't touch it. images: { hash: Uint8Array } (only the ones
-  // the page hasn't sent before). -> the project id.
-  async saveProject(id, { name, savedAt, content, images = {} }) {
+  // the page hasn't sent before). folderId (creating only): the folder it
+  // starts in, if that folder exists. -> the project id.
+  async saveProject(id, { name, savedAt, content, images = {}, folderId = null }) {
     if (typeof content !== 'string' || content === '') throw new Error('Nothing to save');
     if (typeof savedAt !== 'string' || Number.isNaN(Date.parse(savedAt))) throw new Error('savedAt must be an ISO date');
     const isNew = id === null;
@@ -250,13 +283,23 @@ class Library extends EventEmitter {
       await writeFileAtomic(file, bytes, { fsImpl: this.#fsImpl });
     }
     await writeFileAtomic(path.join(dir, PROJECT_FILE), content, { fsImpl: this.#fsImpl });
+    // The page validated the design before sending it; this only reads the
+    // summary the launcher shows.
+    let summary = {};
+    try {
+      summary = summarizeDocument(JSON.parse(content).document);
+    } catch {
+      // Not JSON: opening it will say it's damaged.
+    }
     if (isNew) {
-      await this.#index.setProject(projectId, { name, createdAt: savedAt, modifiedAt: savedAt, lastOpenedAt: savedAt });
+      await this.#index.setProject(projectId, {
+        name, createdAt: savedAt, modifiedAt: savedAt, lastOpenedAt: savedAt, folderId, ...summary,
+      });
       await this.#writeMeta(projectId);
     } else {
-      // The everyday autosave: modifiedAt comes back from project.json on a
-      // rebuild, so no meta.json write here.
-      await this.#index.setProject(projectId, { modifiedAt: savedAt });
+      // The everyday autosave: modifiedAt and the summary come back from
+      // project.json on a rebuild, so no meta.json write here.
+      await this.#index.setProject(projectId, { modifiedAt: savedAt, ...summary });
     }
     return projectId;
   }
@@ -301,14 +344,27 @@ class Library extends EventEmitter {
     return entry;
   }
 
-  // ---- Folders (no UI yet) -------------------------------------------------
+  // ---- Folders (the launcher's UI) -------------------------------------------
 
-  // Names follow the same rules as project names (validateName).
+  // Names follow the same rules as project names (validateName). Folders
+  // nest; parentId null = the top level.
 
-  async createFolder(name) {
-    const id = await this.#index.createFolder(name);
+  async createFolder(name, parentId = null) {
+    const id = await this.#index.createFolder(name, parentId);
     await this.#backUpFolders();
     return id;
+  }
+
+  async moveFolder(id, parentId) {
+    await this.#index.moveFolder(id, parentId);
+    await this.#backUpFolders();
+  }
+
+  // The launcher's Custom order. items: [{ kind: 'project' | 'folder', id }].
+  async setOrder(items) {
+    const changed = await this.#index.setRanks(items);
+    await this.#backUpFolders();
+    for (const id of changed) await this.#writeMeta(id);
   }
 
   async renameFolder(id, name) {
@@ -389,6 +445,7 @@ class Library extends EventEmitter {
       createdAt: entry.createdAt,
       lastOpenedAt: entry.lastOpenedAt,
       trashedAt: trashed ? trashed.trashedAt : null,
+      rank: entry.rank,
     };
     await writeFileAtomic(path.join(dir, META_FILE), `${JSON.stringify(meta, null, 2)}\n`, { fsImpl: this.#fsImpl });
   }
@@ -437,4 +494,4 @@ class Library extends EventEmitter {
   }
 }
 
-module.exports = { Library, readProjectMeta, PROJECT_FILE, META_FILE, IMAGES_DIR, THUMBNAIL_FILE };
+module.exports = { Library, readProjectMeta, summarizeDocument, PROJECT_FILE, META_FILE, IMAGES_DIR, THUMBNAIL_FILE };

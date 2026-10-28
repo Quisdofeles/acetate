@@ -26,15 +26,15 @@ contextBridge.exposeInMainWorld('acetate', {
   version: readVersion(),
 
   library: {
-    // -> { projects: [{ id, name, folderId, createdAt, modifiedAt, lastOpenedAt }],
-    //      folders: [{ id, name, createdAt }], trash: [{ ...project, trashedAt }] }
+    // -> { projects: [{ id, name, folderId, createdAt, modifiedAt, lastOpenedAt, pageCount, frame, rank }],
+    //      folders: [{ id, name, createdAt, parentId, pattern, rank }], trash: [{ ...project, trashedAt }] }
     list: () => ipcRenderer.invoke('library:list'),
     // -> { ok: true, id, name, content, images: { hash: Uint8Array } } | { ok: false, error }
     open: (id) => ipcRenderer.invoke('library:open', String(id)),
-    // Writes project.json and any new images. id null creates the project.
-    // -> { ok: true, id } | { ok: false, error }
-    save: (id, { name, savedAt, content, images }) => ipcRenderer.invoke('library:save', idOrNull(id), {
-      name: String(name ?? ''), savedAt: String(savedAt ?? ''), content, images: images ?? {},
+    // Writes project.json and any new images. id null creates the project
+    // (in folderId, if given). -> { ok: true, id } | { ok: false, error }
+    save: (id, { name, savedAt, content, images, folderId }) => ipcRenderer.invoke('library:save', idOrNull(id), {
+      name: String(name ?? ''), savedAt: String(savedAt ?? ''), content, images: images ?? {}, folderId: idOrNull(folderId),
     }),
     // Renames a project (not a design edit). -> { ok: true, name } | { ok: false, error }
     rename: (id, name) => ipcRenderer.invoke('library:rename', String(id), String(name ?? '')),
@@ -42,11 +42,17 @@ contextBridge.exposeInMainWorld('acetate', {
     setAside: (id) => ipcRenderer.invoke('library:set-aside', String(id)),
     trash: (id) => ipcRenderer.invoke('library:trash', String(id)),
     restore: (id) => ipcRenderer.invoke('library:restore', String(id)),
-    // Folders (no UI yet). Each -> { ok: true, ... } | { ok: false, error }
-    createFolder: (name) => ipcRenderer.invoke('library:create-folder', String(name ?? '')),
+    // Folders. Each -> { ok: true, ... } | { ok: false, error }
+    // Folders nest: parentId / folderId null = the top level.
+    createFolder: (name, parentId) => ipcRenderer.invoke('library:create-folder', String(name ?? ''), idOrNull(parentId)),
     renameFolder: (id, name) => ipcRenderer.invoke('library:rename-folder', String(id), String(name ?? '')),
     deleteFolder: (id) => ipcRenderer.invoke('library:delete-folder', String(id)),
     moveToFolder: (projectId, folderId) => ipcRenderer.invoke('library:move-to-folder', String(projectId), idOrNull(folderId)),
+    moveFolder: (id, parentId) => ipcRenderer.invoke('library:move-folder', String(id), idOrNull(parentId)),
+    // The launcher's Custom order within one container: [{ kind: 'project' | 'folder', id }].
+    setOrder: (items) => ipcRenderer.invoke('library:set-order', Array.isArray(items)
+      ? items.map((i) => ({ kind: String(i?.kind), id: String(i?.id) }))
+      : []),
     onChange: (callback) => subscribe('library-changed', callback, () => []),
   },
 
@@ -114,9 +120,16 @@ contextBridge.exposeInMainWorld('acetate', {
   window: {
     // Lets main grey out Undo/Redo, know whether closing must wait for a
     // save, and track which project is open (Open Recent, last session).
-    setDocumentState: ({ saveStatus, canUndo, canRedo, projectId } = {}) => {
+    // view: 'launcher' | 'project'; projectOpen: a project is open, maybe
+    // behind the launcher.
+    setDocumentState: ({ saveStatus, canUndo, canRedo, projectId, view, projectOpen } = {}) => {
       ipcRenderer.send('window:document-state', {
-        saveStatus: String(saveStatus ?? 'saved'), canUndo: Boolean(canUndo), canRedo: Boolean(canRedo), projectId: idOrNull(projectId),
+        saveStatus: String(saveStatus ?? 'saved'),
+        canUndo: Boolean(canUndo),
+        canRedo: Boolean(canRedo),
+        projectId: idOrNull(projectId),
+        view: String(view ?? 'launcher'),
+        projectOpen: Boolean(projectOpen),
       });
     },
     // Closes the window without asking again.

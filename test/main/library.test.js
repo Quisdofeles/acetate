@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import libraryModule from '../../src/main/library.js';
 import {
-  createDocument, createNode, createSession, createAsset, serializeProject, parseProjectFile,
+  createDocument, createNode, createPage, createSession, createAsset, serializeProject, parseProjectFile,
 } from '../../src/core/index.js';
 import { makeTempDir, removeDir, fakeClock } from './helpers.js';
 
@@ -71,7 +71,7 @@ test('saving a new project creates its folder (named by id), project.json, image
   assert.deepEqual(await ls('Projects', id, 'images'), [hash]);
   assert.deepEqual([...await fs.readFile(path.join(dir, 'Projects', id, 'images', hash))], [1, 2, 3, 4]);
   assert.deepEqual(library.list().projects, [{
-    id, name: 'Poster', folderId: null, createdAt: SAVED_AT, modifiedAt: SAVED_AT, lastOpenedAt: SAVED_AT,
+    id, name: 'Poster', folderId: null, createdAt: SAVED_AT, modifiedAt: SAVED_AT, lastOpenedAt: SAVED_AT, pageCount: 1, frame: null, rank: null,
   }]);
 
   // Round trip: what the library hands back opens as the same document.
@@ -331,6 +331,71 @@ test('folder names follow the project name rules: trimmed, not empty, not too lo
   assert.deepEqual(library.list().folders.map((f) => [f.id, f.name]), [[a, 'Old posters'], [b, 'Posters']]);
 });
 
+test('folders nest; a folder can never go inside itself; deleting one moves its contents up a level', async () => {
+  const { library } = await openLibrary();
+  const a = await saveNew(library, 'Alpha', { imageBytes: null });
+  const clients = await library.createFolder('Clients');
+  const acme = await library.createFolder('Acme', clients);
+  const print = await library.createFolder('Print', acme);
+  await library.moveProjectToFolder(a, print);
+  assert.equal(library.list().folders.find((f) => f.id === print).parentId, acme);
+
+  await assert.rejects(library.moveFolder(clients, print), /can't go inside itself/);
+  await assert.rejects(library.moveFolder(clients, clients), /can't go inside itself/);
+  await assert.rejects(library.createFolder('X', 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'), /does not exist/);
+  await library.moveFolder(print, clients);
+  assert.equal(library.list().folders.find((f) => f.id === print).parentId, clients);
+
+  await library.deleteFolder(clients);
+  const after = library.list();
+  assert.deepEqual(after.folders.map((f) => [f.name, f.parentId]), [['Acme', null], ['Print', null]], 'its folders move up to its parent (the top)');
+  assert.equal(library.getProject(a).folderId, print, 'projects deeper down stay where they are');
+  await library.deleteFolder(print);
+  assert.equal(library.getProject(a).folderId, null, 'the project moves up to the deleted folder\'s parent');
+});
+
+test('every folder carries a pattern (holo); an older library gets it on its next launch', async () => {
+  const { library } = await openLibrary();
+  const id = await library.createFolder('Clients');
+  assert.equal(library.list().folders[0].pattern, 'holo');
+  await library.flush();
+  // Simulate a prompt 06 library: folders without pattern / parentId / rank.
+  for (const file of ['library.json', 'folders.json']) {
+    const raw = JSON.parse(await fs.readFile(path.join(dir, file), 'utf8'));
+    raw.folders = raw.folders.map(({ id: fid, name, createdAt }) => ({ id: fid, name, createdAt }));
+    await fs.writeFile(path.join(dir, file), JSON.stringify(raw));
+  }
+  const { library: again } = await openLibrary();
+  await again.flush();
+  assert.deepEqual(again.list().folders[0], { id, name: 'Clients', createdAt: again.list().folders[0].createdAt, parentId: null, pattern: 'holo', rank: null });
+  for (const file of ['library.json', 'folders.json']) {
+    const raw = JSON.parse(await fs.readFile(path.join(dir, file), 'utf8'));
+    assert.equal(raw.folders[0].pattern, 'holo', `${file} was rewritten with it`);
+  }
+});
+
+test('custom order: ranks persist, survive a rebuild, and moving to another folder clears the rank', async () => {
+  const { library } = await openLibrary();
+  const a = await saveNew(library, 'Alpha', { imageBytes: null });
+  const b = await saveNew(library, 'Beta', { imageBytes: null });
+  const f = await library.createFolder('Clients');
+  await library.setOrder([{ kind: 'project', id: b }, { kind: 'folder', id: f }, { kind: 'project', id: a }]);
+  assert.equal(library.getProject(b).rank, 0);
+  assert.equal(library.list().folders[0].rank, 1);
+  assert.equal(library.getProject(a).rank, 2);
+  await assert.rejects(library.setOrder([{ kind: 'project', id: a }, { kind: 'project', id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' }]), /not in the library/);
+  assert.equal(library.getProject(a).rank, 2, 'a bad id changes nothing');
+
+  await library.flush();
+  await fs.unlink(path.join(dir, 'library.json'));
+  const { library: rebuilt } = await openLibrary();
+  assert.equal(rebuilt.getProject(b).rank, 0, 'from meta.json');
+  assert.equal(rebuilt.list().folders[0].rank, 1, 'from folders.json');
+
+  await rebuilt.moveProjectToFolder(a, f);
+  assert.equal(rebuilt.getProject(a).rank, null, 'it arrives unplaced, at the front');
+});
+
 // ---- Rename -------------------------------------------------------------------------
 
 test('rename: trimmed, empty and over-long refused, duplicates allowed, folder on disk unchanged', async () => {
@@ -482,4 +547,80 @@ test('a broken meta.json only means less is recovered; project.json still lists 
   const alpha = rebuilt.getProject(ids.Alpha);
   assert.equal(alpha.name, 'Alpha');
   assert.equal(alpha.folderId, null);
+});
+
+// ---- Launcher summary (prompt 06) ----------------------------------------------
+
+// A project whose first page has, in order: a rectangle, a 1080x1350 frame, a 1920x1080 frame.
+async function posterPayload(name = 'Poster', { pages = 1 } = {}) {
+  const session = createSession(createDocument({ name }));
+  const pageId = session.document.pages[0].id;
+  session.addNode(pageId, createNode('rectangle', { name: 'Box' }));
+  session.addNode(pageId, createNode('frame', { name: 'Poster', width: 1080, height: 1350 }));
+  session.addNode(pageId, createNode('frame', { name: 'Slide', width: 1920, height: 1080 }));
+  for (let i = 1; i < pages; i++) session.addPage(createPage({ name: `Page ${i + 1}` }));
+  const { text } = serializeProject(session, { appVersion: '0.1.0', savedAt: SAVED_AT });
+  return { session, payload: { name, savedAt: SAVED_AT, content: text, images: {} } };
+}
+
+test('the index keeps a summary for tiles: page count and the first top-level frame', async () => {
+  const { library } = await openLibrary();
+  const { session, payload } = await posterPayload('Poster', { pages: 2 });
+  const id = await library.saveProject(null, payload);
+  assert.equal(library.getProject(id).pageCount, 2);
+  assert.deepEqual(library.getProject(id).frame, { width: 1080, height: 1350 }, 'the first frame, not the rectangle before it');
+
+  // Every save keeps it current.
+  const frameId = session.document.pages[0].children[1].id;
+  session.updateNode(frameId, { width: 1080, height: 1080 });
+  const { text } = serializeProject(session, { appVersion: '0.1.0', savedAt: SAVED_AT });
+  await library.saveProject(id, { ...payload, content: text });
+  assert.deepEqual(library.getProject(id).frame, { width: 1080, height: 1080 });
+
+  // A design with no frames: no frame (the tile shows a neutral square).
+  const plain = await saveNew(library, 'Plain', { imageBytes: null });
+  assert.equal(library.getProject(plain).frame, null);
+  assert.equal(library.getProject(plain).pageCount, 1);
+});
+
+test('summarizeDocument ignores anything that is not a usable frame', () => {
+  const { summarizeDocument } = libraryModule;
+  assert.deepEqual(summarizeDocument(undefined), { pageCount: null, frame: null });
+  assert.deepEqual(summarizeDocument({ pages: [] }), { pageCount: null, frame: null });
+  assert.deepEqual(summarizeDocument({ pages: [{ children: [{ type: 'frame', width: 0, height: 10 }] }] }), { pageCount: 1, frame: null });
+  assert.deepEqual(summarizeDocument({ pages: [{ children: [{ type: 'group' }, { type: 'frame', width: 40, height: 10 }] }, {}] }), {
+    pageCount: 2, frame: { width: 40, height: 10 },
+  });
+});
+
+test('the summary survives a rebuild, and an index from before it gets one on load', async () => {
+  const { library } = await openLibrary();
+  const id = await library.saveProject(null, (await posterPayload()).payload);
+  await library.flush();
+  // An older index: no summary fields at all.
+  const indexPath = path.join(dir, 'library.json');
+  const index = JSON.parse(await fs.readFile(indexPath, 'utf8'));
+  for (const p of index.projects) { delete p.pageCount; delete p.frame; }
+  await fs.writeFile(indexPath, JSON.stringify(index));
+  const { library: reopened } = await openLibrary();
+  assert.deepEqual(reopened.getProject(id).frame, { width: 1080, height: 1350 });
+  assert.equal(reopened.getProject(id).pageCount, 1);
+
+  await reopened.flush();
+  await fs.unlink(indexPath);
+  const { library: rebuilt } = await openLibrary();
+  assert.deepEqual(rebuilt.getProject(id).frame, { width: 1080, height: 1350 });
+});
+
+test('a new project can be created straight into a folder (New inside a folder view)', async () => {
+  const { library } = await openLibrary();
+  const folderId = await library.createFolder('Clients');
+  const { payload } = await projectPayload('Logo', { imageBytes: null });
+  const id = await library.saveProject(null, { ...payload, folderId });
+  assert.equal(library.getProject(id).folderId, folderId);
+  const meta = JSON.parse(await fs.readFile(path.join(dir, 'Projects', id, 'meta.json'), 'utf8'));
+  assert.equal(meta.folderId, folderId, 'the recovery copy knows too');
+  // A folder that doesn't exist (deleted meanwhile): top level.
+  const other = await library.saveProject(null, { ...payload, folderId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' });
+  assert.equal(library.getProject(other).folderId, null);
 });

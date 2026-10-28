@@ -32,6 +32,8 @@ function freshState() {
     saveStatus: 'saved', // 'saved' | 'pending' | 'saving' | 'failed' (see autosave.js)
     canUndo: false,
     canRedo: false,
+    view: 'launcher', // 'launcher' | 'project': what the page is showing
+    projectOpen: false, // a project is open (maybe behind the launcher), even an untitled one
     allowClose: false,
     rendererGone: false,
     recoveryId: null, // this window's recovery snapshot id
@@ -161,7 +163,11 @@ function registerIpc({ services, startupInput, onDocumentState }) {
       }
       const projectId = id === null ? null : String(id);
       const savedId = await library.saveProject(projectId, {
-        name: String(payload.name ?? 'Untitled'), savedAt: payload.savedAt, content: payload.content, images,
+        name: String(payload.name ?? 'Untitled'),
+        savedAt: payload.savedAt,
+        content: payload.content,
+        images,
+        folderId: typeof payload.folderId === 'string' ? payload.folderId : null,
       });
       // Autosave runs every second or so: only creations and failures are logged.
       if (projectId === null) log.info('main', `Created project "${payload.name}" in the library`);
@@ -204,9 +210,25 @@ function registerIpc({ services, startupInput, onDocumentState }) {
     return attempt('Restoring a project from the trash', () => library.restoreProject(String(id)));
   });
 
-  ipcMain.handle('library:create-folder', (event, name) => {
+  ipcMain.handle('library:create-folder', (event, name, parentId) => {
     senderWindow(event);
-    return attempt('Creating a folder', async () => ({ id: await library.createFolder(String(name ?? '')) }));
+    return attempt('Creating a folder', async () => ({
+      id: await library.createFolder(String(name ?? ''), parentId === null ? null : String(parentId)),
+    }));
+  });
+
+  ipcMain.handle('library:move-folder', (event, id, parentId) => {
+    senderWindow(event);
+    return attempt('Moving a folder', () => library.moveFolder(String(id), parentId === null ? null : String(parentId)));
+  });
+
+  // The launcher's Custom order: [{ kind: 'project' | 'folder', id }].
+  ipcMain.handle('library:set-order', (event, items) => {
+    senderWindow(event);
+    return attempt('Reordering', () => {
+      if (!Array.isArray(items)) throw new Error('Nothing to reorder');
+      return library.setOrder(items.map((i) => ({ kind: i?.kind === 'folder' ? 'folder' : 'project', id: String(i?.id) })));
+    });
   });
 
   ipcMain.handle('library:rename-folder', (event, id, name) => {
@@ -310,6 +332,8 @@ function registerIpc({ services, startupInput, onDocumentState }) {
     state.saveStatus = ['saved', 'pending', 'saving', 'failed'].includes(next?.saveStatus) ? next.saveStatus : 'saved';
     state.canUndo = Boolean(next?.canUndo);
     state.canRedo = Boolean(next?.canRedo);
+    state.view = next?.view === 'project' ? 'project' : 'launcher';
+    state.projectOpen = Boolean(next?.projectOpen);
     const projectId = typeof next?.projectId === 'string' && library.hasProject(next.projectId) ? next.projectId : null;
     if (projectId !== state.projectId) {
       state.projectId = projectId;

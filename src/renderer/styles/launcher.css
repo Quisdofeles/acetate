@@ -1,0 +1,337 @@
+/* The launcher (home screen): header, section bar, gallery, footer, on the
+   living dot grid. Pieces come from ui-kit.css; this file only lays them out. */
+
+.launcher {
+  --gutter: var(--space-10);
+  position: fixed;
+  inset: 0;
+  isolation: isolate;
+  display: grid;
+  grid-template-rows: auto auto 1fr auto;
+  padding: 0 var(--gutter);
+  background: var(--color-bg);
+}
+
+/* The live dot grid (scripts/dot-grid/), behind everything. */
+.dot-grid-canvas {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.launcher[hidden] {
+  display: none;
+}
+
+/* ---- Header ---- */
+
+.launcher__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-6);
+  padding-top: var(--space-10);
+}
+
+.launcher__wordmark {
+  margin: 0;
+  font-size: var(--text-display);
+}
+
+.launcher__line {
+  margin: var(--space-3) 0 0;
+  color: var(--color-text-muted);
+}
+
+.launcher__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.launcher__back {
+  max-width: 240px;
+}
+
+.launcher__back span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---- Section bar ---- */
+
+.section-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-top: var(--space-8);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--color-line);
+}
+
+.breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  height: 28px;
+  color: var(--color-text-muted);
+}
+
+.breadcrumb__part {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.breadcrumb__current {
+  color: var(--color-text);
+}
+
+/* Buttons in the section bar take its mono label style (browsers reset
+   text-transform on buttons). */
+.breadcrumb .btn,
+.sort-button {
+  height: 28px;
+  gap: var(--space-2);
+  padding: 0 var(--space-1);
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+}
+
+/* ---- Gallery ---- */
+
+.launcher__scroll {
+  /* Bleed to the window edges so focus rings and plates are never clipped. */
+  margin: 0 calc(-1 * var(--gutter));
+  padding: var(--space-6) calc(var(--gutter) - var(--tile-pad)) 120px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, calc(var(--tile-width) + 2 * var(--tile-pad)));
+  gap: var(--tile-gap-y) var(--tile-gap-x);
+  align-items: start;
+  outline: none;
+}
+
+.gallery__note {
+  margin: var(--space-6) var(--tile-pad) 0;
+  color: var(--color-text-muted);
+}
+
+/* ---- Inside a folder: "← Projects" and the folder's name ---- */
+
+.folder-heading {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0 var(--tile-pad) var(--space-6);
+}
+
+.folder-heading__back {
+  height: 28px;
+  margin-left: calc(-1 * var(--space-3));
+}
+
+.folder-heading__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+/* A mini folder (same art, its own size) so the folder's identity carries in. */
+.folder-heading__mini .folder {
+  filter: drop-shadow(var(--folder-shadow-near));
+}
+
+.folder-heading__name {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+  letter-spacing: var(--tracking-tight);
+}
+
+/* ---- Drag and drop ---- */
+
+/* The lifted tile following the cursor. */
+.drag-ghost {
+  position: fixed;
+  z-index: 150;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.drag-ghost > .tile__art {
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.drag-ghost--lifted > .tile__art {
+  transform: scale(1.04) rotate(-1.5deg);
+}
+
+/* Several at once: a stack behind it, and a count. */
+.drag-ghost--stack::before,
+.drag-ghost--stack::after {
+  content: "";
+  position: absolute;
+  inset: 12px 0 0 0;
+  border-radius: var(--radius-tile);
+  background: var(--color-sheet);
+  box-shadow: inset 0 0 0 1px var(--color-sheet-edge), var(--shadow-tile);
+  transform: translate(6px, 6px) rotate(3deg);
+  z-index: -1;
+}
+
+.drag-ghost--stack::after {
+  transform: translate(12px, 10px) rotate(6deg);
+  z-index: -2;
+}
+
+.drag-ghost__count {
+  position: absolute;
+  top: -6px;
+  right: -10px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(180deg, var(--color-button-dark-top), var(--color-button-dark-bottom));
+  color: var(--color-button-dark-text);
+  box-shadow: var(--shadow-button-dark);
+}
+
+/* The originals stay in place, dimmed, while they're carried. */
+.tile--drag-source {
+  opacity: 0.35;
+}
+
+/* Where a reorder would land: a bar between tiles. */
+.drop-bar {
+  position: fixed;
+  z-index: 140;
+  left: -1.5px;
+  top: 0;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--color-selection-ring);
+  pointer-events: none;
+}
+
+/* A project something would be grouped with, or the Trash. */
+.tile--drop-target {
+  background: var(--color-selection-plate);
+}
+
+.tile--drop-target .tile__art::after {
+  opacity: 1;
+}
+
+/* The back control or a breadcrumb part things would move to. */
+.is-drop-target {
+  opacity: 1;
+  background: var(--color-hover);
+}
+
+/* A just-imported tile waits for the dots to gather, then fades in. */
+.tile {
+  transition: opacity var(--dur-base) linear;
+}
+
+.tile--arriving {
+  opacity: 0;
+}
+
+/* The Trash entry at the end of the gallery: quieter than a project. */
+.trash-entry .tile__art {
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-tile);
+  box-shadow: inset 0 0 0 1px var(--color-line);
+}
+
+.trash-entry__mark {
+  color: var(--color-text-faint);
+}
+
+/* ---- Empty library ---- */
+
+.empty-state {
+  max-width: 440px;
+  margin: var(--space-12) auto 0;
+  text-align: center;
+}
+
+.empty-state__title {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-tight);
+  letter-spacing: var(--tracking-tight);
+}
+
+.empty-state__text {
+  margin: var(--space-3) 0 0;
+  color: var(--color-text-muted);
+}
+
+.empty-state__buttons {
+  display: flex;
+  justify-content: center;
+  gap: var(--space-3);
+  margin-top: var(--space-6);
+}
+
+/* ---- Footer: film-edge codes ---- */
+
+.film-edge {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-6);
+  height: 40px;
+  border-top: 1px solid var(--color-line);
+  color: var(--color-text-muted);
+  letter-spacing: var(--tracking-film);
+  white-space: nowrap;
+}
+
+/* Short windows (down to the 640px minimum): a tighter header. */
+@media (max-height: 760px) {
+  .launcher__header {
+    padding-top: var(--space-7);
+  }
+
+  .launcher__wordmark {
+    font-size: var(--text-2xl);
+  }
+
+  .section-bar {
+    margin-top: var(--space-5);
+  }
+}
+
+/* Narrow windows (down to the 1024px minimum): a slimmer gutter. */
+@media (max-width: 1100px) {
+  .launcher {
+    --gutter: var(--space-8);
+  }
+}

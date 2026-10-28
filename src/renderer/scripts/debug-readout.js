@@ -23,11 +23,7 @@ export function mountDebugReadout(controller, container) {
       <dt>Pages</dt><dd data-field="pages"></dd>
       <dt>Nodes</dt><dd data-field="nodes"></dd>
       <dt>Autosave</dt><dd data-field="status"></dd>
-    </dl>
-    <form class="debug-readout__rename" hidden>
-      <input class="debug-readout__input" name="name" type="text" maxlength="200" spellcheck="false" aria-label="Project name" />
-      <p class="debug-readout__hint">Enter to rename · Esc to cancel</p>
-    </form>`;
+    </dl>`;
   const field = (name) => container.querySelector(`[data-field="${name}"]`);
   const STATUS_TEXT = { saved: 'Saved', pending: 'Waiting to save', saving: 'Saving…', failed: 'Not saved (retrying)' };
 
@@ -48,28 +44,6 @@ export function mountDebugReadout(controller, container) {
   controller.onSessionReplaced(watch);
   controller.onStatusChange(render);
   watch(controller.session);
-
-  // TEMPORARY (Revisions 03): File → Rename Project… opens this plain text
-  // field. The real rename UI comes with the gallery (prompt 06).
-  const form = container.querySelector('.debug-readout__rename');
-  const input = form.querySelector('input');
-  const close = () => { form.hidden = true; input.blur(); };
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (await controller.renameProject(input.value)) close();
-    else input.focus();
-  });
-  input.addEventListener('keydown', (event) => { if (event.key === 'Escape') close(); });
-  return {
-    startRename() {
-      input.value = controller.session.document.name;
-      form.hidden = false;
-      input.focus();
-      input.select();
-    },
-    // While typing a name, Ctrl+Z belongs to the field, not the design.
-    get isEditing() { return !form.hidden && document.activeElement === input; },
-  };
 }
 
 // Adds a randomly placed, randomly coloured rectangle to the first page.

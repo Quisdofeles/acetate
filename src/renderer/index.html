@@ -1,5 +1,8 @@
 <!doctype html>
-<html lang="en">
+<!-- Light only until the dark theme is designed (prompt 06): the dark tokens are
+     placeholders. Remove data-theme when the theme setting is applied. Keep
+     WINDOW_BG in src/main/main.js in step. -->
+<html lang="en" data-theme="light">
   <head>
     <meta charset="utf-8" />
     <!-- Offline app: only local files may load. -->
@@ -10,11 +13,16 @@
     <title>Acetate</title>
     <link rel="stylesheet" href="styles/tokens.css" />
     <link rel="stylesheet" href="styles/base.css" />
+    <link rel="stylesheet" href="styles/ui-kit.css" />
+    <link rel="stylesheet" href="styles/launcher.css" />
     <link rel="stylesheet" href="styles/debug.css" /><!-- TEMPORARY (prompt 04) -->
     <script type="module" src="scripts/app.js"></script>
   </head>
   <body>
-    <main class="splash">
+    <!-- The home screen; built by scripts/launcher/launcher.js. -->
+    <div id="launcher" hidden></div>
+    <!-- The project view (the workspace comes in prompt 08+). -->
+    <main class="splash" id="project-view" hidden>
       <h1 class="splash__title wordmark">Acetate</h1>
       <p class="splash__version meta" id="app-version"></p>
       <!-- TEMPORARY (prompt 04): debug readout, filled in by scripts/debug-readout.js -->

@@ -21,6 +21,7 @@ test('defaults match the spec', () => {
     dotGridReactions: true,
     recentFilesLimit: 15,
     startupBehavior: 'restoreSession',
+    launcherSort: 'lastOpened',
     libraryPath: '',
   });
 });

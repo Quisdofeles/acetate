@@ -15,6 +15,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   dotGridReactions: true,
   recentFilesLimit: 15, // how many projects File → Open Recent lists
   startupBehavior: 'restoreSession', // 'restoreSession' | 'launcher'
+  launcherSort: 'lastOpened', // the launcher gallery's order: 'lastOpened' | 'name' | 'created' | 'custom'
   // Absolute path of the project library. '' until main fills in the default
   // (%LOCALAPPDATA%\Acetate\Library) at first launch.
   libraryPath: '',
@@ -32,6 +33,7 @@ const RULES = {
   dotGridReactions: (v) => typeof v === 'boolean',
   recentFilesLimit: intBetween(0, 50),
   startupBehavior: oneOf('restoreSession', 'launcher'),
+  launcherSort: oneOf('lastOpened', 'name', 'created', 'custom'),
   libraryPath: (v) => typeof v === 'string' && (v === '' || path.isAbsolute(v)),
 };
 

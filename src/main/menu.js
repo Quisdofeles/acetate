@@ -26,17 +26,20 @@ function buildMenu({ send, reload, recentProjects = [], openLogFolder }) {
     {
       label: '&File',
       submenu: [
+        // Alt+Home: the Windows convention for "go home" (browsers, Explorer),
+        // and it leaves the Ctrl+Shift letters free for design tools.
+        { id: 'home', label: '&Home', accelerator: 'Alt+Home', click: command('home') },
+        { type: 'separator' },
         { id: 'new', label: '&New', accelerator: 'CmdOrCtrl+N', click: command('new') },
         { id: 'import', label: '&Import .acet…', accelerator: 'CmdOrCtrl+O', click: command('import') },
         { id: 'openRecent', label: 'Open &Recent', submenu: recentItems },
         { type: 'separator' },
         // Saving is automatic; this just saves right now instead of in a second.
         { id: 'save', label: '&Save Now', accelerator: 'CmdOrCtrl+S', click: command('save') },
-        { id: 'duplicate', label: '&Duplicate', click: command('duplicate') },
-        // TEMPORARY (Revisions 03): opens a plain text field in the debug
-        // readout. The real rename comes with the gallery (prompt 06).
-        { id: 'renameProject', label: 'Rena&me Project…', click: command('rename-project') },
-        { id: 'export', label: '&Export .acet…', accelerator: 'CmdOrCtrl+Shift+E', click: command('export') },
+        { id: 'duplicate', label: '&Duplicate', enabled: false, click: command('duplicate') },
+        { id: 'export', label: '&Export .acet…', accelerator: 'CmdOrCtrl+Shift+E', enabled: false, click: command('export') },
+        { type: 'separator' },
+        { id: 'closeProject', label: '&Close Project', accelerator: 'CmdOrCtrl+W', enabled: false, click: command('close-project') },
         { type: 'separator' },
         { role: 'quit', label: 'E&xit' },
       ],
@@ -74,13 +77,17 @@ function buildMenu({ send, reload, recentProjects = [], openLogFolder }) {
   ]);
 }
 
-// Greys Undo/Redo out when there's nothing to undo or redo.
-function updateMenuState(menu, { canUndo, canRedo }) {
+// Greys out what doesn't apply right now: Undo/Redo with nothing to undo or
+// redo, the open project's commands on the launcher, Close Project with
+// nothing open.
+function updateMenuState(menu, { canUndo, canRedo, view, projectOpen }) {
   if (!menu) return;
-  const undo = menu.getMenuItemById('undo');
-  const redo = menu.getMenuItemById('redo');
-  if (undo) undo.enabled = canUndo;
-  if (redo) redo.enabled = canRedo;
+  const inProject = view === 'project';
+  const enable = { undo: canUndo, redo: canRedo, duplicate: inProject, export: inProject, closeProject: projectOpen };
+  for (const [id, enabled] of Object.entries(enable)) {
+    const item = menu.getMenuItemById(id);
+    if (item) item.enabled = Boolean(enabled);
+  }
 }
 
 module.exports = { buildMenu, updateMenuState };

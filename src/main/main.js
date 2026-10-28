@@ -19,6 +19,9 @@ const { acetFileFromArgv } = require('./paths');
 // Electron can't read tokens.css before the page loads, so these must be kept
 // in sync with --color-bg in src/renderer/styles/tokens.css by hand.
 const WINDOW_BG = { dark: '#18181a', light: '#f4f4f5' };
+// The page is light only until the dark theme is designed (index.html sets
+// data-theme="light"), so the window starts light too, whatever the OS says.
+const FORCE_LIGHT = true;
 const WINDOW_SIZE = { width: 1440, height: 900, minWidth: 1024, minHeight: 640 };
 
 let services = null;
@@ -113,7 +116,7 @@ function createMainWindow() {
     minWidth: WINDOW_SIZE.minWidth,
     minHeight: WINDOW_SIZE.minHeight,
     show: false,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? WINDOW_BG.dark : WINDOW_BG.light,
+    backgroundColor: nativeTheme.shouldUseDarkColors && !FORCE_LIGHT ? WINDOW_BG.dark : WINDOW_BG.light,
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload', 'preload.js'),
       contextIsolation: true,

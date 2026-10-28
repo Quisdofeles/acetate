@@ -25,6 +25,11 @@ body {
   overflow: hidden;
 }
 
+/* `hidden` always wins, even over components that set display (buttons, grids). */
+[hidden] {
+  display: none !important;
+}
+
 .splash {
   height: 100%;
   display: flex;
