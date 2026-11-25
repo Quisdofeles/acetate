@@ -1,10 +1,11 @@
-// The launcher: Acetate's home screen. Header (wordmark, counts, Select /
-// Import / New), section bar (breadcrumb, sort), the gallery of folders and
-// projects (or one folder's contents, or the trash), the film-edge footer,
-// all over the living dot grid.
+// The launcher: Acetate's home screen. Header (wordmark, counts, Back to
+// <project> / Select / Import / New), section bar (breadcrumb, sort) and the
+// gallery of folders and projects (or one folder's contents, or the trash).
+// Deliberately plain for now (Prompt 07 Revisions 01): the look is being
+// redesigned.
 //
 // Tiles have no buttons: click selects, double-click opens (double-click the
-// name renames), right-click or Shift+F10 / the Menu key opens a glass menu,
+// name renames), right-click or Shift+F10 / the Menu key opens a menu,
 // Select mode adds an action bar for several at once, and tiles can be
 // dragged (into folders, onto projects to group them, onto the Trash, out
 // to the back control or the breadcrumb, or between others to reorder).
@@ -12,29 +13,23 @@
 // library-actions.js and the pointer side of dragging in drag.js; this file
 // is the DOM and the wiring.
 //
-// Folders nest (prompt 07). Opening one replaces the gallery with its
-// contents; Esc, Backspace, Alt+←, the mouse's back button, the
-// "← Projects" control and the breadcrumb go back up.
+// Folders nest. Opening one replaces the gallery with its contents; Esc,
+// Backspace, Alt+←, the mouse's back button, the "← Projects" control and
+// the breadcrumb go back up.
 
 import {
-  SORTS, galleryItems, allFolderItems, resolveView, headerLine, selectionActions, folderPath, viewUp, viewHome,
-  viewContainer, folderTree, folderChanges, dropAction, dropZone, reorderKeys,
+  SORTS, galleryItems, resolveView, headerLine, selectionActions, folderPath, viewUp, viewHome,
+  viewContainer, folderTree, dropAction, dropZone, reorderKeys,
 } from './gallery-model.js';
-import { projectTile, trashTile } from '../ui/tiles.js';
-import { FolderTile, buildFolderArt, applyFolderTokens } from '../ui/folder.js';
+import { itemTile, trashTile } from '../ui/tiles.js';
 import { openMenu, openMenuAt, closeMenu, isMenuOpen } from '../ui/context-menu.js';
 import { askName, confirm } from '../ui/dialog.js';
 import { LibraryActions } from './library-actions.js';
 import { TileDrag } from './drag.js';
-import { DotGrid } from '../dot-grid/dot-grid.js';
-import { FOLDER_MOTION, DOT_GRID } from '../motion-config.js';
 
 const REFRESH_DELAY_MS = 80; // coalesce bursts of library changes
 const CLOCK_MS = 60_000; // "EDITED 5 MIN AGO" stays roughly true
-const MAX_DELETE_RIPPLES = 4;
 const ACET = '.acet';
-
-const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -43,17 +38,12 @@ function el(tag, className, text) {
   return node;
 }
 
-function button(className, label, shortcut) {
-  const node = el('button', `btn ${className}`);
+function button(label, shortcut) {
+  const node = el('button');
   node.type = 'button';
   node.append(el('span', '', label));
-  if (shortcut) node.append(el('span', 'btn__shortcut', shortcut));
+  if (shortcut) node.append(el('span', 'btn__shortcut meta', shortcut));
   return node;
-}
-
-// The visible box a tile's ripple comes from: the folder, the sheet, or the art.
-function tileBox(tile) {
-  return (tile?.querySelector('.folder, .sheet') ?? tile?.querySelector('.tile__art'))?.getBoundingClientRect() ?? null;
 }
 
 const ref = (item) => ({ kind: item.kind, id: item.id, key: item.key, name: item.name, folderId: item.folderId, parentId: item.parentId });
@@ -64,7 +54,6 @@ export class Launcher {
   #actions;
   #root;
   #parts = {};
-  #grid;
   #drag;
   #library = { projects: [], folders: [], trash: [] };
   #libraryKey = '';
@@ -81,26 +70,13 @@ export class Launcher {
   #clockTimer = null;
   #keyboardMenuAt = 0;
   #busy = false;
-  #navigating = false;
-  #reduced = false;
-  // Folder tiles are kept across renders so their animations aren't cut short.
-  #folderTiles = new Map(); // key -> FolderTile
-  #projectTiles = new Map(); // key -> { tile, sig }
-  // What each folder showed the last time its tile was on screen ({ members,
-  // cards, count }), so changes made while it was away play when it's back.
-  #folderMemory = new Map(); // folder id -> snapshot
-  #knownFolders = null; // folder ids in the library last time; null before the first listing
-  #arriving = new Set(); // project keys hidden until their import lands
-  #workingTimer = null;
 
   constructor({ api, controller, root }) {
     this.#api = api;
     this.#controller = controller;
     this.#root = root;
     this.#actions = new LibraryActions({ api, controller, confirm });
-    applyFolderTokens(document.documentElement);
     this.#build();
-    this.#grid = new DotGrid(root);
     this.#drag = new TileDrag({ scroll: this.#parts.scroll, hooks: this.#dragHooks() });
     api.library.onChange(() => this.#scheduleRefresh());
     api.settings.onChange((settings) => this.#applySort(settings.launcherSort));
@@ -108,7 +84,6 @@ export class Launcher {
       session.on('renamed', () => this.#renderHeader());
       this.#renderHeader();
     });
-    controller.onActivity((event) => this.#onActivity(event));
     this.#listenGlobally();
   }
 
@@ -117,7 +92,6 @@ export class Launcher {
   async show() {
     this.#root.hidden = false;
     closeMenu();
-    this.#grid.start();
     const settings = await this.#api.settings.get();
     this.#sort = SORTS.some((s) => s.id === settings.launcherSort) ? settings.launcherSort : 'lastOpened';
     await this.#refresh({ force: true });
@@ -131,18 +105,9 @@ export class Launcher {
     this.#root.hidden = true;
     closeMenu();
     this.#drag.cancel();
-    this.#grid.stop();
     clearInterval(this.#clockTimer);
     if (this.#renaming) this.#endRename();
     this.#setSelectMode(false);
-  }
-
-  // Motion settings: reduced (reduce motion: nothing travels; dots only
-  // brighten) and reactions (the dot grid reacts; false = static).
-  setMotion({ reduced, reactions }) {
-    this.#reduced = reduced;
-    this.#drag.setReducedMotion(reduced);
-    this.#grid.setOptions({ reduced, reactions });
   }
 
   // The header's New / Import (also Ctrl+N / Ctrl+O): a new project lands in
@@ -151,12 +116,11 @@ export class Launcher {
     return this.#controller.newProject({ folderId: viewContainer(this.#view) });
   }
 
-  // Import from the launcher adds the project here without opening it, and
-  // the dots gather where its tile appears.
+  // Import from the launcher adds the project here without opening it.
   importFile() {
     return this.#run(async () => {
       const id = await this.#controller.importFile({ open: false, folderId: viewContainer(this.#view) });
-      if (id) await this.#arrive([id]);
+      if (id) await this.#afterImport([id]);
     });
   }
 
@@ -164,16 +128,11 @@ export class Launcher {
   goHome() {
     if (this.#view.kind === 'top') return;
     const { view, focusKey } = viewHome(this.#library, this.#view);
-    if (this.visible) this.#navigate(view, { focusKey, rippleKey: focusKey });
+    if (this.visible) this.#setView(view, focusKey);
     else {
       this.#view = view;
       this.#focusKey = focusKey;
     }
-  }
-
-  // Any error dialog while the launcher shows: the dots flicker red.
-  reactToError() {
-    if (this.visible) this.#grid.error();
   }
 
   // ---- Building ------------------------------------------------------------------
@@ -187,22 +146,22 @@ export class Launcher {
     const header = el('header', 'launcher__header');
     const brand = el('div', 'launcher__brand');
     const wordmark = el('h1', 'launcher__wordmark wordmark', 'Acetate');
-    const line = el('p', 'launcher__line label');
+    const line = el('p', 'launcher__line meta');
     brand.append(wordmark, line);
     const actions = el('div', 'launcher__actions');
-    const back = button('btn--text launcher__back', 'Back');
+    const back = button('Back');
     back.hidden = true;
-    const select = button('btn--text', 'Select');
-    const importButton = button('btn--glass', 'Import…', 'Ctrl+O');
-    const newButton = button('btn--primary', 'New', 'Ctrl+N');
+    const select = button('Select');
+    const importButton = button('Import…', 'Ctrl+O');
+    const newButton = button('New', 'Ctrl+N');
     actions.append(back, select, importButton, newButton);
     header.append(brand, actions);
 
     // Section bar
-    const bar = el('div', 'section-bar label');
+    const bar = el('div', 'section-bar');
     const crumbs = el('nav', 'breadcrumb');
     crumbs.setAttribute('aria-label', 'Location');
-    const sortButton = button('btn--text sort-button', '');
+    const sortButton = button('');
     sortButton.setAttribute('aria-haspopup', 'menu');
     bar.append(crumbs, sortButton);
 
@@ -214,21 +173,13 @@ export class Launcher {
     gallery.setAttribute('role', 'listbox');
     scroll.append(heading, gallery);
 
-    // Footer
-    const footer = el('footer', 'film-edge label');
-    footer.append(
-      el('span', '', 'ACET-01 · HALFWIT STUDIOS'),
-      el('span', '', 'OFFLINE · NOTHING LEAVES THIS MACHINE'),
-      el('span', '', `▸ ${this.#api.version}`),
-    );
-
     // Select mode's action bar
-    const actionBar = el('div', 'action-bar glass');
+    const actionBar = el('div', 'action-bar');
     actionBar.setAttribute('role', 'toolbar');
     actionBar.setAttribute('aria-label', 'Selected items');
     actionBar.hidden = true;
 
-    root.append(header, bar, scroll, footer, actionBar);
+    root.append(header, bar, scroll, actionBar);
     this.#parts = { line, back, select, importButton, newButton, crumbs, sortButton, scroll, heading, gallery, actionBar };
 
     back.addEventListener('click', () => this.#controller.showProject());
@@ -244,11 +195,6 @@ export class Launcher {
     gallery.addEventListener('focusin', (event) => {
       const tile = event.target.closest?.('.tile');
       if (tile) this.#focusKey = tile.dataset.key;
-    });
-    // A click on empty space anywhere on the launcher ripples the dots.
-    root.addEventListener('click', (event) => {
-      if (event.target.closest('.tile, button, input, a, .action-bar, .menu')) return;
-      this.#grid.clickRipple(event.clientX, event.clientY);
     });
   }
 
@@ -306,7 +252,6 @@ export class Launcher {
     this.#libraryKey = key;
     this.#library = library;
     this.#render();
-    this.#knownFolders = new Set(library.folders.map((f) => f.id));
   }
 
   #applySort(sort) {
@@ -353,21 +298,22 @@ export class Launcher {
     const { crumbs, sortButton } = this.#parts;
     crumbs.replaceChildren();
     const place = (label, folderId) => {
-      const b = button('btn--text breadcrumb__link', label);
+      const b = button(label);
+      b.className = 'breadcrumb__link';
       b.dataset.dropFolder = folderId ?? '';
-      b.addEventListener('click', () => this.#navigate(
+      b.addEventListener('click', () => this.#setView(
         folderId ? { kind: 'folder', folderId } : { kind: 'top' },
-        { focusKey: this.#childKeyToward(folderId), rippleKey: this.#childKeyToward(folderId) },
+        this.#childKeyToward(folderId),
       ));
       return b;
     };
     const current = (label) => {
-      const span = el('span', 'breadcrumb__part breadcrumb__current', label);
+      const span = el('span', 'breadcrumb__current', label);
       span.setAttribute('aria-current', 'page');
       return span;
     };
     if (this.#view.kind === 'top') {
-      crumbs.append(el('span', 'breadcrumb__part breadcrumb__current', 'Projects'));
+      crumbs.append(el('span', 'breadcrumb__current', 'Projects'));
     } else if (this.#view.kind === 'trash') {
       crumbs.append(place('Projects', null), el('span', '', '/'), current('Trash'));
     } else {
@@ -378,11 +324,10 @@ export class Launcher {
       });
     }
     const sortLabel = SORTS.find((s) => s.id === this.#sort)?.label ?? '';
-    sortButton.firstChild.textContent = `Sort · ${sortLabel} ▾`;
+    sortButton.firstChild.textContent = `Sort: ${sortLabel} ▾`;
   }
 
-  // Inside a folder (or the trash): "← Projects" and the folder's name, with
-  // a mini holo folder so its identity carries into its view.
+  // Inside a folder (or the trash): "← Projects" and the folder's name.
   #renderHeading() {
     const { heading } = this.#parts;
     if (this.#view.kind === 'top') {
@@ -394,21 +339,12 @@ export class Launcher {
     const inFolder = this.#view.kind === 'folder';
     const path = inFolder ? folderPath(this.#library, this.#view.folderId) : [];
     const parent = path.length > 1 ? path[path.length - 2] : null;
-    const backTo = button('btn--text folder-heading__back', `← ${parent ? parent.name : 'Projects'}`);
+    const backTo = button(`← ${parent ? parent.name : 'Projects'}`);
+    backTo.className = 'folder-heading__back';
     backTo.dataset.dropFolder = parent?.id ?? '';
     backTo.setAttribute('aria-label', `Back to ${parent ? parent.name : 'Projects'}`);
     backTo.addEventListener('click', () => this.#goUp());
-    const title = el('div', 'folder-heading__title');
-    if (inFolder) {
-      const folder = this.#library.folders.find((f) => f.id === this.#view.folderId);
-      const mini = el('div', 'folder-heading__mini');
-      applyFolderTokens(mini, parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--folder-mini-width')) || 36);
-      mini.append(buildFolderArt({ pattern: folder?.pattern ?? 'holo' }).root);
-      mini.setAttribute('aria-hidden', 'true');
-      title.append(mini);
-    }
-    title.append(el('h2', 'folder-heading__name', inFolder ? path.at(-1)?.name ?? '' : 'Trash'));
-    heading.replaceChildren(backTo, title);
+    heading.replaceChildren(backTo, el('h2', 'folder-heading__name', inFolder ? path.at(-1)?.name ?? '' : 'Trash'));
   }
 
   #renderGallery() {
@@ -417,20 +353,10 @@ export class Launcher {
     const hadFocus = gallery.contains(document.activeElement);
     const focusKey = this.#focusKey;
     const oldIndex = [...gallery.children].findIndex((t) => t.dataset.key === focusKey);
-    const allFolders = allFolderItems(this.#library, now);
 
     scroll.querySelector('.empty-state')?.remove();
     scroll.querySelector('.gallery__note')?.remove();
-    const shownFolders = new Set();
-    const shownProjects = new Set();
-    const tiles = this.#items.map((item) => {
-      if (item.kind === 'folder') {
-        shownFolders.add(item.key);
-        return this.#folderTileFor(item, now).element;
-      }
-      shownProjects.add(item.key);
-      return this.#projectTileFor(item, now);
-    });
+    const tiles = this.#items.map((item) => itemTile(item, now));
     if (this.#view.kind === 'top' && this.#library.trash.length + this.#items.length > 0) {
       tiles.push(trashTile(this.#library.trash.length));
     }
@@ -438,22 +364,7 @@ export class Launcher {
       tile.tabIndex = 0;
       tile.setAttribute('aria-selected', String(this.#selection.has(tile.dataset.key)));
     }
-    // Forget tiles no longer shown.
-    for (const [key, tile] of this.#folderTiles) {
-      if (!shownFolders.has(key)) { tile.dispose(); this.#folderTiles.delete(key); }
-    }
-    for (const key of this.#projectTiles.keys()) if (!shownProjects.has(key)) this.#projectTiles.delete(key);
-    // Folders off screen still need remembering if they're new, so they
-    // don't drop everything in when first seen.
-    for (const [id, item] of allFolders) {
-      if (!this.#folderMemory.has(id) && this.#knownFolders === null) this.#folderMemory.set(id, this.#snapshot(item));
-    }
-    // Only move what moved, so running animations aren't restarted.
-    tiles.forEach((tile, i) => {
-      if (gallery.children[i] !== tile) gallery.insertBefore(tile, gallery.children[i] ?? null);
-    });
-    while (gallery.children.length > tiles.length) gallery.lastChild.remove();
-
+    gallery.replaceChildren(...tiles);
     gallery.setAttribute('aria-multiselectable', String(this.#selectMode));
     gallery.setAttribute('aria-label', this.#view.kind === 'top' ? 'Projects' : this.#parts.crumbs.lastChild.textContent);
 
@@ -461,7 +372,7 @@ export class Launcher {
       if (this.#view.kind === 'top') scroll.insertBefore(this.#emptyState(), gallery);
       else {
         const note = this.#view.kind === 'trash' ? 'Trash is empty' : 'This folder is empty · Drag projects here, or use their right-click menu';
-        scroll.append(el('p', 'gallery__note label', note));
+        scroll.append(el('p', 'gallery__note', note));
       }
     }
 
@@ -472,45 +383,15 @@ export class Launcher {
     }
   }
 
-  #snapshot(item) {
-    return { members: item.members, cards: item.cards, count: item.count };
-  }
-
-  // The folder's tile, made or updated; changes since it was last on screen play.
-  #folderTileFor(item, now) {
-    const isNew = this.#knownFolders !== null && !this.#knownFolders.has(item.id);
-    const before = this.#folderMemory.get(item.id) ?? (isNew ? { members: [], cards: [], count: 0 } : null);
-    const changes = before ? folderChanges(before, item) : null;
-    let tile = this.#folderTiles.get(item.key);
-    if (!tile) {
-      tile = new FolderTile(item, now, before);
-      this.#folderTiles.set(item.key, tile);
-    }
-    tile.update(item, now, changes);
-    this.#folderMemory.set(item.id, this.#snapshot(item));
-    return tile;
-  }
-
-  // Project tiles are only rebuilt when what they show changed.
-  #projectTileFor(item, now) {
-    const sig = JSON.stringify([item.kind, item.name, item.frame, item.modifiedAt, item.trashedAt, Math.floor(now / CLOCK_MS)]);
-    const cached = this.#projectTiles.get(item.key);
-    if (cached?.sig === sig) return cached.tile;
-    const tile = projectTile(item, now);
-    if (this.#arriving.has(item.key)) tile.classList.add('tile--arriving');
-    this.#projectTiles.set(item.key, { tile, sig });
-    return tile;
-  }
-
   #emptyState() {
     const wrap = el('div', 'empty-state');
     wrap.append(
-      el('h2', 'empty-state__title', 'Nothing here yet'),
-      el('p', 'empty-state__text', 'Your projects live in a library on this computer and save themselves as you work. Start a new one, or import an .acet file someone shared with you.'),
+      el('h2', '', 'Nothing here yet'),
+      el('p', '', 'Your projects live in a library on this computer and save themselves as you work. Start a new one, or import an .acet file someone shared with you.'),
     );
     const buttons = el('div', 'empty-state__buttons');
-    const create = button('btn--primary', 'New', 'Ctrl+N');
-    const importButton = button('btn--glass', 'Import…', 'Ctrl+O');
+    const create = button('New', 'Ctrl+N');
+    const importButton = button('Import…', 'Ctrl+O');
     create.addEventListener('click', () => this.#run(() => this.newProject()));
     importButton.addEventListener('click', () => this.importFile());
     buttons.append(create, importButton);
@@ -525,13 +406,13 @@ export class Launcher {
     const selected = this.#selectedItems();
     const can = selectionActions(selected, this.#view);
     const add = (label, enabled, onClick) => {
-      const b = button('btn--text btn--small', label);
+      const b = button(label);
       b.disabled = !enabled;
       b.addEventListener('click', (event) => onClick(event.currentTarget));
       actionBar.append(b);
       return b;
     };
-    actionBar.replaceChildren(el('span', 'action-bar__count label', `${selected.length} selected`));
+    actionBar.replaceChildren(el('span', 'meta', `${selected.length} selected`));
     if (this.#view.kind === 'trash') {
       add('Restore', can.restore, () => this.#run(() => this.#restore(selected)));
     } else {
@@ -540,10 +421,7 @@ export class Launcher {
       if (this.#view.kind === 'folder') add('Move out of folder', can.moveOut, () => this.#run(() => this.#moveOut(selected)));
       add('Delete', can.delete, () => this.#run(() => this.#delete(selected)));
     }
-    actionBar.append(el('span', 'action-bar__divider'));
-    const done = button('btn--primary btn--small', 'Done');
-    done.addEventListener('click', () => this.#setSelectMode(false));
-    actionBar.append(done);
+    add('Done', true, () => this.#setSelectMode(false));
   }
 
   // ---- Lookups ---------------------------------------------------------------------
@@ -561,7 +439,7 @@ export class Launcher {
   }
 
   // Going to `folderId` from here: the tile there that leads back down
-  // toward where we are (to focus it and ripple from it).
+  // toward where we are (to focus it).
   #childKeyToward(folderId) {
     if (this.#view.kind === 'trash') return 'trash';
     if (this.#view.kind !== 'folder') return null;
@@ -603,7 +481,6 @@ export class Launcher {
       return;
     }
     this.#select(tile.dataset.key, { toggle: this.#selectMode });
-    this.#ripple(tile, 'click');
   }
 
   #onDoubleClick(event) {
@@ -630,11 +507,6 @@ export class Launcher {
       const items = this.#spaceMenu();
       if (items.length) openMenu(items, { x: event.clientX, y: event.clientY });
     }
-  }
-
-  #ripple(tile, kind) {
-    const box = tileBox(tile);
-    if (box) this.#grid.objectRipple(box, kind);
   }
 
   // ---- Keyboard --------------------------------------------------------------------
@@ -690,6 +562,8 @@ export class Launcher {
   // ---- Navigation ------------------------------------------------------------------
 
   #setView(view, focusKey = null) {
+    closeMenu();
+    if (this.#selectMode) this.#setSelectMode(false);
     this.#view = view;
     this.#selection.clear();
     this.#focusKey = focusKey;
@@ -701,40 +575,16 @@ export class Launcher {
     if (focusKey && this.#tile(focusKey)) this.#tile(focusKey).scrollIntoView({ block: 'nearest' });
   }
 
-  // The gallery crossfades to the new view (opacity only), then a ripple
-  // from rippleKey's tile if given (coming back out of a folder).
-  async #navigate(view, { focusKey = null, rippleKey = null } = {}) {
-    if (this.#navigating) return;
-    this.#navigating = true;
-    closeMenu();
-    if (this.#selectMode) this.#setSelectMode(false);
-    const { scroll } = this.#parts;
-    const fade = FOLDER_MOTION.viewFadeMs;
-    try {
-      scroll.style.transition = `opacity ${fade}ms linear`;
-      scroll.style.opacity = '0';
-      await wait(fade);
-      this.#setView(view, focusKey);
-      scroll.style.opacity = '1';
-      await wait(fade);
-      if (rippleKey) this.#ripple(this.#tile(rippleKey), 'click');
-    } finally {
-      this.#navigating = false;
-    }
-  }
-
   #goUp() {
     if (this.#view.kind === 'top') return;
     const { view, focusKey } = viewUp(this.#library, this.#view);
-    this.#navigate(view, { focusKey, rippleKey: focusKey });
+    this.#setView(view, focusKey);
   }
 
   #open(item) {
     if (!item) return;
-    const tile = this.#tile(item.key);
-    if (tile) this.#ripple(tile, 'open');
-    if (item.kind === 'folder') this.#navigate({ kind: 'folder', folderId: item.id });
-    else if (item.kind === 'trash') this.#navigate({ kind: 'trash' });
+    if (item.kind === 'folder') this.#setView({ kind: 'folder', folderId: item.id });
+    else if (item.kind === 'trash') this.#setView({ kind: 'trash' });
     else if (item.kind === 'project') this.#run(() => this.#controller.openProject(item.id));
   }
 
@@ -873,12 +723,8 @@ export class Launcher {
     await this.#afterChange();
   }
 
-  // Deleted tiles scatter the dots from where they were.
-  async #delete(items, { from = null } = {}) {
-    const boxes = from ? [from] : items.map((i) => tileBox(this.#tile(i.key))).filter(Boolean).slice(0, MAX_DELETE_RIPPLES);
-    if (!(await this.#actions.deleteItems(items.map(ref)))) return;
-    for (const box of boxes) this.#grid.objectRipple(box, 'delete');
-    await this.#afterChange();
+  async #delete(items) {
+    if (await this.#actions.deleteItems(items.map(ref))) await this.#afterChange();
   }
 
   async #restore(items) {
@@ -902,29 +748,17 @@ export class Launcher {
     await this.#actions.setOrder(items);
   }
 
-  // ---- Import arrivals ---------------------------------------------------------------
+  // ---- Import ------------------------------------------------------------------------
 
-  // New projects' tiles appear where the dots gather: hidden first, the
-  // dots pull toward the first one, and they show as the ring releases.
-  async #arrive(ids) {
-    const keys = ids.map((id) => `project:${id}`);
-    for (const key of keys) this.#arriving.add(key);
+  // Imported projects show up here, the first one selected and focused.
+  async #afterImport(ids) {
+    const key = `project:${ids[0]}`;
     await this.#refresh();
-    const tile = this.#tile(keys[0]);
-    if (tile) {
-      tile.scrollIntoView({ block: 'nearest' });
-      const box = tileBox(tile);
-      this.#grid.importBurst((box.left + box.right) / 2, (box.top + box.bottom) / 2);
-      await wait(this.#reduced ? 0 : DOT_GRID.importPull.rampMs);
-    }
-    for (const key of keys) {
-      this.#arriving.delete(key);
-      this.#tile(key)?.classList.remove('tile--arriving');
-    }
-    if (tile) {
-      this.#select(keys[0]);
-      tile.focus({ preventScroll: true });
-    }
+    const tile = this.#tile(key);
+    if (!tile) return;
+    tile.scrollIntoView({ block: 'nearest' });
+    this.#select(key);
+    tile.focus({ preventScroll: true });
   }
 
   // .acet files dropped on the window. Anything else is refused, in one message.
@@ -941,21 +775,8 @@ export class Launcher {
       if (!acet.length) return;
       const read = await Promise.all(acet.map(async (f) => ({ fileName: f.name, content: await f.text() })));
       const ids = await this.#controller.importFiles(read, { folderId: viewContainer(this.#view) });
-      if (ids.length) await this.#arrive(ids);
+      if (ids.length) await this.#afterImport(ids);
     });
-  }
-
-  // Imports and exports: a breathing pulse if they take a while; a scan line
-  // when an export is written.
-  #onActivity({ kind, phase, ok }) {
-    if (phase === 'start') {
-      clearTimeout(this.#workingTimer);
-      this.#workingTimer = setTimeout(() => this.#grid.setWorking(true), DOT_GRID.working.afterMs);
-      return;
-    }
-    clearTimeout(this.#workingTimer);
-    this.#grid.setWorking(false);
-    if (kind === 'export' && ok && this.visible) this.#grid.scan();
   }
 
   // ---- Drag and drop --------------------------------------------------------------
@@ -964,7 +785,7 @@ export class Launcher {
     return {
       canStart: (tile) => {
         const item = this.#item(tile.dataset.key);
-        return !this.#busy && !this.#navigating && !this.#renaming && (item?.kind === 'project' || item?.kind === 'folder');
+        return !this.#busy && !this.#renaming && (item?.kind === 'project' || item?.kind === 'folder');
       },
       itemsFor: (tile) => {
         const key = tile.dataset.key;
@@ -1022,13 +843,9 @@ export class Launcher {
     const action = dropAction(this.#library, items, { kind: item.kind, key: item.key, id: item.id }, zone);
     if (!action) return null;
     if (action.kind === 'reorder') {
-      const gap = parseFloat(getComputedStyle(gallery).columnGap) || 24;
+      const gap = parseFloat(getComputedStyle(gallery).columnGap) || 0;
       const left = action.after ? r.right + gap / 2 : r.left - gap / 2;
-      return { action, highlight: null, bar: { left, top: r.top + 8, height: r.height - 16 } };
-    }
-    if (action.kind === 'move') {
-      const folderTile = this.#folderTiles.get(item.key);
-      return { action, highlight: (on) => folderTile?.setDragOver(on), bar: null };
+      return { action, highlight: null, bar: { left, top: r.top, height: r.height } };
     }
     return { action, highlight: (on) => tile.classList.toggle('tile--drop-target', on), bar: null };
   }
@@ -1038,7 +855,7 @@ export class Launcher {
     if (action.kind === 'move') {
       await this.#moveTo(refs, action.folderId);
     } else if (action.kind === 'trash') {
-      await this.#delete(items, { from: tileBox(this.#tile('trash')) });
+      await this.#delete(items);
     } else if (action.kind === 'group') {
       const target = this.#item(`project:${action.id}`);
       if (target) await this.#groupIntoFolder([target, ...items], { at: target.key });
@@ -1061,7 +878,7 @@ export class Launcher {
     const nameEl = tile?.querySelector('.tile__name');
     if (!item || !nameEl || this.#renaming) return;
     const input = document.createElement('input');
-    input.className = 'field tile__rename';
+    input.className = 'tile__rename';
     input.type = 'text';
     input.maxLength = 200;
     input.spellcheck = false;

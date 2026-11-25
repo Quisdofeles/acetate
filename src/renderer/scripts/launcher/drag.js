@@ -1,10 +1,9 @@
-// Dragging tiles in the launcher (prompt 07): the pointer side of drag and
-// drop. The tile lifts and follows the cursor (several selected tiles go
-// together, as a small stack with a count), the originals dim, and whatever
-// is under the cursor shows what a drop would do (the launcher works that
-// out: resolve()). Esc, or letting go over nothing, springs the tile back.
-// The page's own pointer events, not HTML drag and drop: that one can't
-// draw the lifted tile or the folder rising under it.
+// Dragging tiles in the launcher: the pointer side of drag and drop. A copy
+// of the tile follows the cursor (several selected tiles go together, with a
+// count), the originals dim, and whatever is under the cursor is marked with
+// what a drop would do (the launcher works that out: resolve()). Esc, or
+// letting go over nothing, cancels. The page's own pointer events, not HTML
+// drag and drop, so the launcher decides every drop target itself.
 //
 // hooks:
 //   canStart(tile) -> bool
@@ -13,13 +12,9 @@
 //   drop(items, action) -> Promise (the launcher does it)
 //   onStart(), onEnd()  once each per drag (onEnd as soon as it's let go or cancelled)
 
-import { FOLDER_MOTION as M } from '../motion-config.js';
-import { overshootEase } from '../ui/folder-geometry.js';
-
 const THRESHOLD = 6; // px the pointer moves before a press becomes a drag
 const SCROLL_EDGE = 56; // px from the gallery's top/bottom that scrolls it
 const SCROLL_SPEED = 14; // px per frame at the very edge
-const LAND_MS = 180; // the ghost settling into where it was dropped
 
 export class TileDrag {
   #scroll;
@@ -28,7 +23,6 @@ export class TileDrag {
   #drag = null; // { items, tiles, ghost, offsetX, offsetY, current, x, y }
   #bar;
   #scrollFrame = 0;
-  #reduced = false;
 
   constructor({ scroll, hooks }) {
     this.#scroll = scroll;
@@ -54,23 +48,12 @@ export class TileDrag {
 
   get dragging() { return this.#drag !== null; }
 
-  setReducedMotion(on) { this.#reduced = on; }
-
-  // Springs the tile back to where it came from.
+  // Drops nothing; the tiles stay where they were.
   cancel() {
     const drag = this.#drag;
     this.#press = null;
     if (!drag) return;
     this.#end();
-    const home = drag.tiles[0]?.querySelector('.tile__art')?.getBoundingClientRect();
-    if (!home || this.#reduced) {
-      this.#finishGhost(drag);
-      return;
-    }
-    drag.ghost.style.transition = `transform ${M.riseMs}ms ${overshootEase(M.riseOvershoot)}`;
-    drag.ghost.style.transform = `translate3d(${home.left}px, ${home.top}px, 0)`;
-    drag.ghost.classList.remove('drag-ghost--lifted');
-    setTimeout(() => this.#finishGhost(drag), M.riseMs);
   }
 
   // ---- Pointer -------------------------------------------------------------------
@@ -103,13 +86,8 @@ export class TileDrag {
     if (!drag) return;
     this.#follow(event.clientX, event.clientY);
     const action = drag.current?.action ?? null;
-    if (!action) {
-      this.cancel();
-      return;
-    }
     this.#end();
-    this.#land(drag);
-    await this.#hooks.drop(drag.items, action);
+    if (action) await this.#hooks.drop(drag.items, action);
   }
 
   // ---- Drag ------------------------------------------------------------------------
@@ -121,22 +99,13 @@ export class TileDrag {
       return;
     }
     const tiles = items.map((i) => this.#scroll.querySelector(`[data-key="${CSS.escape(i.key)}"]`)).filter(Boolean);
-    const art = press.tile.querySelector('.tile__art');
-    const rect = art.getBoundingClientRect();
-    const ghost = document.createElement('div');
-    ghost.className = 'drag-ghost';
+    const rect = press.tile.getBoundingClientRect();
+    const ghost = press.tile.cloneNode(true);
+    ghost.className = `${ghost.className} drag-ghost`;
+    for (const attr of ['data-key', 'role', 'tabindex', 'aria-selected', 'aria-label']) ghost.removeAttribute(attr);
     ghost.setAttribute('aria-hidden', 'true');
-    const copy = art.cloneNode(true);
-    copy.querySelectorAll('[id]').forEach((n) => n.removeAttribute('id'));
-    ghost.append(copy);
-    if (items.length > 1) {
-      ghost.classList.add('drag-ghost--stack');
-      const badge = document.createElement('span');
-      badge.className = 'drag-ghost__count label';
-      badge.textContent = String(items.length);
-      ghost.append(badge);
-    }
-    ghost.style.transform = `translate3d(${rect.left}px, ${rect.top}px, 0)`;
+    ghost.style.width = `${rect.width}px`;
+    if (items.length > 1) ghost.append(Object.assign(document.createElement('span'), { className: 'drag-ghost__count meta', textContent: `${items.length} items` }));
     document.body.append(ghost);
     for (const tile of tiles) tile.classList.add('tile--drag-source');
     try { this.#scroll.setPointerCapture(event.pointerId); } catch { /* the pointer is gone */ }
@@ -146,8 +115,6 @@ export class TileDrag {
       offsetX: press.x - rect.left, offsetY: press.y - rect.top,
     };
     this.#hooks.onStart();
-    void ghost.offsetWidth;
-    ghost.classList.add('drag-ghost--lifted');
     this.#follow(event.clientX, event.clientY);
     this.#scrollFrame = requestAnimationFrame(() => this.#autoScroll());
   }
@@ -156,8 +123,8 @@ export class TileDrag {
     const drag = this.#drag;
     drag.x = x;
     drag.y = y;
-    drag.ghost.style.transition = 'none';
-    drag.ghost.style.transform = `translate3d(${x - drag.offsetX}px, ${y - drag.offsetY}px, 0)`;
+    drag.ghost.style.left = `${x - drag.offsetX}px`;
+    drag.ghost.style.top = `${y - drag.offsetY}px`;
     const next = this.#hooks.resolve(x, y, drag.items);
     if (drag.current?.highlight !== next?.highlight) {
       drag.current?.highlight?.(false);
@@ -167,7 +134,8 @@ export class TileDrag {
     const bar = next?.bar;
     this.#bar.hidden = !bar;
     if (bar) {
-      this.#bar.style.transform = `translate3d(${bar.left}px, ${bar.top}px, 0)`;
+      this.#bar.style.left = `${bar.left}px`;
+      this.#bar.style.top = `${bar.top}px`;
       this.#bar.style.height = `${bar.height}px`;
     }
   }
@@ -187,34 +155,19 @@ export class TileDrag {
     this.#scrollFrame = requestAnimationFrame(() => this.#autoScroll());
   }
 
-  // The drag is over (dropped or cancelled): indicators off, originals back.
+  // The drag is over (dropped or cancelled): markers off, originals back.
   #end() {
     const drag = this.#drag;
     this.#drag = null;
     cancelAnimationFrame(this.#scrollFrame);
     drag.current?.highlight?.(false);
     this.#bar.hidden = true;
+    drag.ghost.remove();
     for (const tile of drag.tiles) tile.classList.remove('tile--drag-source');
     // The click that ends a drag isn't a click on whatever is under it.
     const swallow = (event) => { event.stopPropagation(); event.preventDefault(); };
     window.addEventListener('click', swallow, { capture: true, once: true });
     setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
     this.#hooks.onEnd();
-  }
-
-  // Dropped: the ghost settles where it was let go and fades.
-  #land(drag) {
-    if (this.#reduced) {
-      this.#finishGhost(drag);
-      return;
-    }
-    drag.ghost.style.transition = `transform ${LAND_MS}ms ease-in, opacity ${LAND_MS}ms linear`;
-    drag.ghost.style.transform = `translate3d(${drag.x - drag.offsetX}px, ${drag.y - drag.offsetY}px, 0) scale(0.6)`;
-    drag.ghost.style.opacity = '0';
-    setTimeout(() => this.#finishGhost(drag), LAND_MS);
-  }
-
-  #finishGhost(drag) {
-    drag.ghost.remove();
   }
 }

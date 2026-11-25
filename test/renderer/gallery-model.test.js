@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  galleryItems, sortItems, resolveView, previewSize, timeAgo, itemDetail, itemLabel,
-  headerLine, selectionActions, PREVIEW_BOX, folderPath, folderTree, viewUp, viewHome, viewContainer,
-  folderChanges, dropAction, dropZone, reorderKeys, canMoveInto,
+  galleryItems, sortItems, resolveView, timeAgo, itemDetail, itemLabel,
+  headerLine, selectionActions, folderPath, folderTree, viewUp, viewHome, viewContainer,
+  dropAction, dropZone, reorderKeys, canMoveInto,
 } from '../../src/renderer/scripts/launcher/gallery-model.js';
 import { checkName } from '../../src/renderer/scripts/names.js';
 
@@ -90,24 +90,6 @@ test('a folder view whose folder is gone falls back to the top', () => {
   assert.deepEqual(resolveView(library, { kind: 'trash' }), { kind: 'trash' });
 });
 
-test('preview proportions: portrait poster, wide deck, square icon, all fitted to the box', () => {
-  const box = { width: 152, height: 112 };
-  assert.deepEqual(previewSize({ width: 1080, height: 1350 }, box), { width: 90, height: 112 }, 'portrait: full height');
-  assert.deepEqual(previewSize({ width: 1920, height: 1080 }, box), { width: 152, height: 86 }, 'wide: full width');
-  assert.deepEqual(previewSize({ width: 512, height: 512 }, box), { width: 112, height: 112 });
-  assert.deepEqual(previewSize({ width: 10, height: 10 }, box), { width: 112, height: 112 }, 'small frames scale up');
-});
-
-test('preview: no frame is a neutral square; a sliver stays visible', () => {
-  const square = previewSize(null);
-  assert.equal(square.width, square.height);
-  assert.ok(square.width < Math.min(PREVIEW_BOX.width, PREVIEW_BOX.height));
-  assert.deepEqual(previewSize({ width: 0, height: 100 }), square, 'unusable sizes are treated as none');
-  const sliver = previewSize({ width: 10000, height: 1 });
-  assert.equal(sliver.width, PREVIEW_BOX.width);
-  assert.equal(sliver.height, 10);
-});
-
 test('timeAgo', () => {
   const now = new Date('2026-10-27T12:00:00.000Z');
   const ago = (ms) => timeAgo(new Date(now - ms).toISOString(), now);
@@ -135,21 +117,14 @@ test('tile details and accessible labels', () => {
   assert.equal(itemLabel(delta, now), 'Project delta, edited 6 days ago');
 });
 
-test('a folder\'s cards are its three most recently opened projects', () => {
-  const now = new Date(day(21));
-  const [clients] = galleryItems(library, { kind: 'top' }, 'name', now);
-  assert.deepEqual(clients.cards.map((c) => c.name), ['Alpha', 'Beta']);
-  assert.equal(clients.cards[0].detail, 'EDITED YESTERDAY');
+test('a folder counts every project in it', () => {
   const many = {
     folders: [{ id: CLIENTS, name: 'Clients', createdAt: day(1) }],
     projects: [1, 2, 3, 4, 5].map((n) => project(n, `P${n}`, { folderId: CLIENTS, opened: n })),
     trash: [],
   };
-  const [folder] = galleryItems(many, { kind: 'top' }, 'name', now);
-  assert.deepEqual(folder.cards.map((c) => c.name), ['P5', 'P4', 'P3']);
+  const [folder] = galleryItems(many, { kind: 'top' }, 'name');
   assert.equal(folder.count, 5);
-  assert.equal(folder.members.length, 5);
-  assert.equal(folder.pattern, 'holo', 'every folder is holo foil for now');
 });
 
 test('the header line counts projects and folders (not the trash)', () => {
@@ -170,7 +145,7 @@ test('select mode offers only the actions that fit the selection', () => {
   assert.deepEqual(selectionActions(galleryItems(library, { kind: 'trash' }, 'name'), { kind: 'trash' }), { restore: true });
 });
 
-// ---- Nested folders, navigation, folder changes, drag and drop (prompt 07) ----------
+// ---- Nested folders, navigation, drag and drop (prompt 07) --------------------------
 
 // Clients ⊃ Acme ⊃ Print. Alpha in Clients, Beta in Acme, Gamma in Print, Delta loose.
 const ACME = id(102);
@@ -190,13 +165,12 @@ const nested = {
   trash: [],
 };
 
-test('nested folders: each view shows its own folders and projects; counts and cards go all the way down', () => {
+test('nested folders: each view shows its own folders and projects; counts go all the way down', () => {
   assert.deepEqual(names(galleryItems(nested, { kind: 'top' }, 'name')), ['Clients', 'Delta']);
   assert.deepEqual(names(galleryItems(nested, { kind: 'folder', folderId: CLIENTS }, 'name')), ['Acme', 'Alpha']);
   assert.deepEqual(names(galleryItems(nested, { kind: 'folder', folderId: ACME }, 'name')), ['Beta', 'Print']);
   const [clients] = galleryItems(nested, { kind: 'top' }, 'name');
   assert.equal(clients.count, 3);
-  assert.deepEqual(clients.cards.map((c) => c.name), ['Beta', 'Gamma', 'Alpha']);
   assert.deepEqual([...folderTree(nested, CLIENTS)].sort(), [CLIENTS, ACME, PRINT].sort());
   assert.deepEqual(folderPath(nested, PRINT).map((f) => f.name), ['Clients', 'Acme', 'Print']);
 });
@@ -220,19 +194,6 @@ test('navigation: up a level focuses the folder you came from; Home goes to the 
   assert.deepEqual(viewHome(nested, { kind: 'trash' }), { view: { kind: 'top' }, focusKey: 'trash' });
   assert.equal(viewContainer({ kind: 'folder', folderId: ACME }), ACME);
   assert.equal(viewContainer({ kind: 'top' }), null);
-});
-
-test('folder changes: what arrived and left since it was last on screen', () => {
-  const card = (n) => ({ id: id(n), name: `P${n}`, detail: '' });
-  const after = { members: [card(5), card(4), card(1)] }; // most recently opened first
-  const changes = folderChanges({ members: [card(1), card(2)] }, after);
-  assert.deepEqual(changes.arrivals.map((c) => c.name), ['P4', 'P5'], 'oldest first, so the newest lands on top');
-  assert.deepEqual(changes.departures.map((c) => c.name), ['P2']);
-  assert.deepEqual(folderChanges(null, after).arrivals.map((c) => c.name), ['P1', 'P4', 'P5'],
-    'a folder just made: everything drops in, newest last');
-  const lots = { members: [1, 2, 3, 4, 5, 6].map(card) };
-  assert.equal(folderChanges({ members: [] }, lots).arrivals.length, 3, 'at most three drop in; the count says the rest');
-  assert.deepEqual(folderChanges({ members: after.members }, after), { arrivals: [], departures: [] });
 });
 
 test('drop zones: the middle of a tile drops into it, its sides reorder', () => {

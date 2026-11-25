@@ -3,48 +3,16 @@
 import { installLogBridge } from './log-bridge.js';
 import { DocumentController } from './document-controller.js';
 import { Launcher } from './launcher/launcher.js';
-import { setFolderReducedMotion } from './ui/folder.js';
 import { mountDebugReadout, addTestShape } from './debug-readout.js'; // TEMPORARY (prompt 04)
 
-const bridge = window.acetate;
-installLogBridge(bridge);
-document.getElementById('app-version').textContent = `v${bridge.version}`;
-
-// Every error dialog also makes the launcher's dots flicker red (prompt 07).
-// (The bridge object is frozen, so this is a copy with showError wrapped.)
-let launcher = null;
-const api = {
-  ...bridge,
-  dialogs: {
-    ...bridge.dialogs,
-    showError: (options) => {
-      launcher?.reactToError();
-      return bridge.dialogs.showError(options);
-    },
-  },
-};
+const api = window.acetate;
+installLogBridge(api);
+document.getElementById('app-version').textContent = `v${api.version}`;
 
 const controller = new DocumentController(api);
-launcher = new Launcher({ api, controller, root: document.getElementById('launcher') });
+const launcher = new Launcher({ api, controller, root: document.getElementById('launcher') });
 const projectView = document.getElementById('project-view');
 mountDebugReadout(controller, document.getElementById('debug-readout')); // TEMPORARY
-
-// Reduce motion: the reduceMotion setting, or the OS preference when it's
-// "system". The dot grid's reactions follow dotGridReactions.
-const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-let settings = await api.settings.get();
-function applyMotion() {
-  const reduced = settings.reduceMotion === 'on' || (settings.reduceMotion === 'system' && reducedMotionQuery.matches);
-  document.documentElement.dataset.reduceMotion = String(reduced);
-  setFolderReducedMotion(reduced);
-  launcher.setMotion({ reduced, reactions: settings.dotGridReactions !== false });
-}
-applyMotion();
-reducedMotionQuery.addEventListener('change', applyMotion);
-api.settings.onChange((next) => {
-  settings = next;
-  applyMotion();
-});
 
 // Files dragged onto the window never navigate it; the launcher imports
 // .acet files dropped on it (everywhere else they're ignored).

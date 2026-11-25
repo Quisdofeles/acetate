@@ -13,16 +13,6 @@ export const SORTS = Object.freeze([
   { id: 'custom', label: 'Custom' }, // the order you drag things into
 ]);
 
-// How many cards a folder shows: its most recently opened projects.
-export const FOLDER_CARDS = 3;
-
-// The box a project's placeholder preview is fitted into, inside its sheet (px).
-export const PREVIEW_BOX = Object.freeze({ width: 152, height: 112 });
-// A frame so thin it would vanish is drawn at least this thick (px).
-const PREVIEW_MIN_SIDE = 10;
-// No frame yet: a neutral square, this share of the box's short side.
-const PREVIEW_SQUARE_SHARE = 0.8;
-
 // A folder sorts by its newest project's last-opened time (when it was
 // last "used"), falling back to when it was made.
 const newest = (dates) => dates.reduce((a, b) => (b > a ? b : a), '');
@@ -67,8 +57,6 @@ const projectItem = (p) => ({
   createdAt: p.createdAt,
   modifiedAt: p.modifiedAt,
   lastOpenedAt: p.lastOpenedAt,
-  frame: p.frame ?? null,
-  pageCount: p.pageCount ?? null,
   rank: p.rank ?? null,
 });
 
@@ -90,48 +78,33 @@ export function projectsInFolder(library, folderId) {
   return library.projects.filter((p) => tree.has(p.folderId));
 }
 
-// What a folder's card shows of a project.
-const cardOf = (p, now) => ({ id: p.id, name: p.name, detail: itemDetail(p, now) });
-
-// A folder tile: its count and cards cover everything inside it, at any
-// depth. members: every project in it as a card, most recently opened first.
-function folderItem(library, f, now) {
+// A folder tile: its count covers every project inside it, at any depth.
+function folderItem(library, f) {
   const inside = projectsInFolder(library, f.id);
-  const members = sortItems(inside.map(projectItem), 'lastOpened').map((p) => cardOf(p, now));
   return {
     kind: 'folder',
     key: `folder:${f.id}`,
     id: f.id,
     name: f.name,
     parentId: f.parentId ?? null,
-    pattern: f.pattern ?? 'holo',
     rank: f.rank ?? null,
     count: inside.length,
-    members,
-    cards: members.slice(0, FOLDER_CARDS),
     createdAt: f.createdAt,
     lastOpenedAt: newest(inside.map((p) => p.lastOpenedAt)) || f.createdAt,
   };
 }
 
-// -> the tiles for a view, sorted. Folder items carry their project count,
-// project ids and cards.
-export function galleryItems(library, view, sort, now = new Date()) {
+// -> the tiles for a view, sorted. Folder items carry their project count.
+export function galleryItems(library, view, sort) {
   if (view.kind === 'trash') {
     return sortItems(library.trash.map((p) => ({
       ...projectItem(p), kind: 'trashed', key: `trashed:${p.id}`, trashedAt: p.trashedAt,
     })), sort);
   }
   const container = view.kind === 'folder' ? view.folderId : null;
-  const folders = library.folders.filter((f) => (f.parentId ?? null) === container).map((f) => folderItem(library, f, now));
+  const folders = library.folders.filter((f) => (f.parentId ?? null) === container).map((f) => folderItem(library, f));
   const projects = library.projects.filter((p) => p.folderId === container).map(projectItem);
   return sortItems([...folders, ...projects], sort);
-}
-
-// Every folder tile in the library, by folder id (for remembering what each
-// showed while it's off screen).
-export function allFolderItems(library, now = new Date()) {
-  return new Map(library.folders.map((f) => [f.id, folderItem(library, f, now)]));
 }
 
 // A view that no longer exists (its folder was deleted) falls back to the top.
@@ -174,20 +147,6 @@ export function viewHome(library, view) {
 // The container (folder id, or null for the top) a view shows.
 export const viewContainer = (view) => (view.kind === 'folder' ? view.folderId : null);
 
-// The size of a project's placeholder preview: its first frame's
-// proportions fitted into the box, or a neutral square. -> { width, height } (px)
-export function previewSize(frame, box = PREVIEW_BOX) {
-  if (!frame || !(frame.width > 0) || !(frame.height > 0)) {
-    const side = Math.round(Math.min(box.width, box.height) * PREVIEW_SQUARE_SHARE);
-    return { width: side, height: side };
-  }
-  const scale = Math.min(box.width / frame.width, box.height / frame.height);
-  return {
-    width: Math.max(PREVIEW_MIN_SIDE, Math.round(frame.width * scale)),
-    height: Math.max(PREVIEW_MIN_SIDE, Math.round(frame.height * scale)),
-  };
-}
-
 const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
@@ -218,20 +177,6 @@ export function itemDetail(item, now = new Date()) {
 export function itemLabel(item, now = new Date()) {
   const what = { folder: 'Folder', project: 'Project', trashed: 'Deleted project' }[item.kind];
   return `${what} ${item.name}, ${itemDetail(item, now).toLowerCase()}`;
-}
-
-// What changed in a folder since its tile was last on screen. before:
-// { members } as it was (or null for a folder that was just made, which
-// starts empty); after: its folder item now. -> { arrivals, departures }
-// as cards ({ id, name, detail }), at most FOLDER_CARDS of each (the rest
-// only change the count).
-export function folderChanges(before, after) {
-  const was = new Map((before?.members ?? []).map((m) => [m.id, m]));
-  const now = new Map(after.members.map((m) => [m.id, m]));
-  // The newest arrivals land last, on top: oldest first, by last opened.
-  const arrivals = after.members.filter((m) => !was.has(m.id)).slice(0, FOLDER_CARDS).reverse();
-  const departures = [...was.values()].filter((m) => !now.has(m.id)).slice(0, FOLDER_CARDS);
-  return { arrivals, departures };
 }
 
 // The header's mono line: "V0.1.0 · LOCAL · 7 PROJECTS · 3 FOLDERS".

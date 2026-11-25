@@ -1,8 +1,11 @@
-// Tile elements (UI kit): project sheet and the Trash entry. They only draw;
-// the launcher owns selection, focus and actions. Tiles carry data-key so the
-// launcher can find them again after a re-render. Folders are ui/folder.js.
+// Tile elements: plain boxes for a folder, a project and the Trash entry,
+// each a kind line, a name and a detail line. They only draw; the launcher
+// owns selection, focus and actions. Tiles carry data-key so the launcher can
+// find them again after a re-render.
 
-import { previewSize, itemDetail, itemLabel } from '../launcher/gallery-model.js';
+import { itemDetail, itemLabel } from '../launcher/gallery-model.js';
+
+const KIND = { folder: 'Folder', project: 'Project', trashed: 'Deleted project', trash: 'Trash' };
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -11,52 +14,28 @@ function el(tag, className, text) {
   return node;
 }
 
-function shell(item, now, kindClass) {
-  const tile = el('div', `tile ${kindClass}`);
-  tile.dataset.key = item.key;
+function tileFor(key, kind, name, detail, label) {
+  const tile = el('div', `tile tile--${kind}`);
+  tile.dataset.key = key;
   tile.tabIndex = -1;
   tile.setAttribute('role', 'option');
   tile.setAttribute('aria-selected', 'false');
-  tile.setAttribute('aria-label', itemLabel(item, now));
+  tile.setAttribute('aria-label', label);
+  tile.append(
+    el('span', 'tile__kind meta', KIND[kind]),
+    el('span', 'tile__name', name),
+    el('span', 'tile__detail meta', detail),
+  );
   return tile;
 }
 
-function caption(item, now, className) {
-  const wrap = el('div', className);
-  wrap.append(el('span', 'tile__name', item.name), el('span', 'tile__detail label', itemDetail(item, now)));
-  return wrap;
-}
-
-// A loose project, a project in a folder, or a trashed one.
-export function projectTile(item, now = new Date()) {
-  const tile = shell(item, now, item.kind === 'trashed' ? 'tile--project tile--trashed' : 'tile--project');
-  const art = el('div', 'tile__art');
-  const sheet = el('div', 'sheet');
-  const preview = el('div', 'sheet__preview');
-  const { width, height } = previewSize(item.frame);
-  // Set through the CSSOM: the page's CSP doesn't allow inline style attributes.
-  preview.style.width = `${width}px`;
-  preview.style.height = `${height}px`;
-  sheet.append(preview);
-  art.append(sheet);
-  tile.append(art, caption(item, now, 'tile__caption'));
-  return tile;
+// A folder, a project (loose or in a folder) or a trashed project.
+export function itemTile(item, now = new Date()) {
+  return tileFor(item.key, item.kind, item.name, itemDetail(item, now), itemLabel(item, now));
 }
 
 // The Trash entry at the end of the top-level gallery.
 export function trashTile(count) {
-  const item = { kind: 'trash', key: 'trash', name: 'Trash' };
-  const tile = el('div', 'tile trash-entry');
-  tile.dataset.key = item.key;
-  tile.tabIndex = -1;
-  tile.setAttribute('role', 'option');
-  tile.setAttribute('aria-selected', 'false');
   const detail = count === 0 ? 'EMPTY' : `${count} PROJECT${count === 1 ? '' : 'S'}`;
-  tile.setAttribute('aria-label', `Trash, ${detail.toLowerCase()}`);
-  const art = el('div', 'tile__art');
-  art.append(el('span', 'trash-entry__mark label', 'TRASH'));
-  const cap = el('div', 'tile__caption');
-  cap.append(el('span', 'tile__name', 'Trash'), el('span', 'tile__detail label', detail));
-  tile.append(art, cap);
-  return tile;
+  return tileFor('trash', 'trash', 'Trash', detail, `Trash, ${detail.toLowerCase()}`);
 }

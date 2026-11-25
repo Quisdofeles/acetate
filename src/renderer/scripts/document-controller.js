@@ -38,7 +38,6 @@ export class DocumentController {
   #sessionListeners = new Set();
   #statusListeners = new Set();
   #viewListeners = new Set();
-  #activityListeners = new Set();
   #autosaver;
 
   constructor(api) {
@@ -185,7 +184,7 @@ export class DocumentController {
         await this.#api.dialogs.showError({ title: `Couldn't import "${result.fileName}"`, message: result.error });
         return;
       }
-      id = await this.#tracked('import', () => this.#importToLibrary(result.fileName, result.content, folderId));
+      id = await this.#importToLibrary(result.fileName, result.content, folderId);
     }).then(() => id);
   }
 
@@ -193,20 +192,12 @@ export class DocumentController {
   // folderId without opening. -> the new projects' ids.
   importFiles(files, { folderId = null } = {}) {
     const ids = [];
-    return this.#exclusive(() => this.#tracked('import', async () => {
+    return this.#exclusive(async () => {
       for (const { fileName, content } of files) {
         const id = await this.#importToLibrary(fileName, content, folderId);
         if (id) ids.push(id);
       }
-      return ids.length ? ids : null;
-    })).then(() => ids);
-  }
-
-  // Called with { kind: 'import' | 'export', phase: 'start' | 'end', ok }
-  // around imports and exports (the launcher's dot grid reacts).
-  onActivity(listener) {
-    this.#activityListeners.add(listener);
-    return () => this.#activityListeners.delete(listener);
+    }).then(() => ids);
   }
 
   // An .acet given to a second launch of Acetate (main already read it).
@@ -390,31 +381,10 @@ export class DocumentController {
   async #exportDocument(doc) {
     const choice = await this.#api.files.chooseExportPath(doc.name);
     if (choice.canceled) return;
-    const result = await this.#tracked('export', async () => {
-      // The design as it is now. Undo-only images aren't needed by whoever opens it.
-      const content = serializeDocument(doc, { appVersion: this.#api.version, savedAt: new Date().toISOString() });
-      const written = await this.#api.files.write(choice.token, content);
-      return written.ok ? written : { ...written, failed: true };
-    });
+    // The design as it is now. Undo-only images aren't needed by whoever opens it.
+    const content = serializeDocument(doc, { appVersion: this.#api.version, savedAt: new Date().toISOString() });
+    const result = await this.#api.files.write(choice.token, content);
     if (!result.ok) await this.#api.dialogs.showError({ title: `Couldn't export "${choice.fileName}"`, message: result.error });
-  }
-
-  // Tells activity listeners when an import or export starts and ends.
-  // task's result counts as a failure if it's null/undefined or has `failed`.
-  async #tracked(kind, task) {
-    const emit = (event) => {
-      for (const listener of this.#activityListeners) {
-        try { listener(event); } catch (err) { console.error(err); }
-      }
-    };
-    emit({ kind, phase: 'start' });
-    let result;
-    try {
-      result = await task();
-    } finally {
-      emit({ kind, phase: 'end', ok: result !== null && result !== undefined && !result?.failed });
-    }
-    return result;
   }
 
   // Writes a document into the library as a new project (not opened), with

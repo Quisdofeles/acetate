@@ -15,8 +15,8 @@
 //
 // Folders nest (prompt 07): parentId is the folder it's in, or null for the
 // top level. Deleting a folder moves what's in it up to its parent; it never
-// touches the projects. pattern is the art behind its glass (only "holo"
-// so far). rank is its place in the launcher's Custom order within its
+// touches the projects. pattern ("holo") is stored with every folder but not
+// shown (the 07 folder look was removed in 07 Revisions 01). rank is its place in the launcher's Custom order within its
 // container (null = not placed yet: it shows first). Moving something to
 // another container clears its rank, so it arrives at the front.
 
@@ -28,7 +28,7 @@ const { JsonStore, isPlainObject } = require('./json-store');
 const LIBRARY_VERSION = 1;
 const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_NAME_LENGTH = 200;
-// The art behind a folder's glass. More patterns (and per-folder colours) later.
+// Kept in every folder's data so existing libraries stay as they are; not shown.
 const FOLDER_PATTERNS = Object.freeze(['holo']);
 const DEFAULT_FOLDER_PATTERN = 'holo';
 

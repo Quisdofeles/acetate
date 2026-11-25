@@ -1,11 +1,10 @@
-// Glass dialogs (UI kit): askName (a name field) and confirm. Enter confirms,
-// Esc or a click on the scrim cancels, Tab stays inside, focus returns
-// where it was. Native message boxes are still used for errors and notices.
+// Plain in-page dialogs: askName (a name field) and confirm. Enter confirms,
+// Esc or a click outside cancels, Tab stays inside, focus returns where it
+// was. Native message boxes are still used for errors and notices.
 
-function button(label, className) {
+function button(label) {
   const el = document.createElement('button');
   el.type = 'button';
-  el.className = `btn btn--small ${className}`;
   el.textContent = label;
   return el;
 }
@@ -17,7 +16,7 @@ function showDialog({ title, message, body, confirmLabel, value }) {
     const scrim = document.createElement('div');
     scrim.className = 'dialog-scrim';
     const dialog = document.createElement('div');
-    dialog.className = 'dialog glass';
+    dialog.className = 'dialog';
     dialog.setAttribute('role', 'dialog');
     dialog.setAttribute('aria-modal', 'true');
 
@@ -39,8 +38,8 @@ function showDialog({ title, message, body, confirmLabel, value }) {
     }
     const buttons = document.createElement('div');
     buttons.className = 'dialog__buttons';
-    const cancel = button('Cancel', 'btn--text');
-    const ok = button(confirmLabel, 'btn--primary');
+    const cancel = button('Cancel');
+    const ok = button(confirmLabel);
     buttons.append(cancel, ok);
     dialog.append(buttons);
     scrim.append(dialog);
@@ -76,7 +75,6 @@ function showDialog({ title, message, body, confirmLabel, value }) {
 export function askName({ title, message, value = '', confirmLabel = 'Create', label = 'Name' }) {
   const body = document.createElement('div');
   const input = document.createElement('input');
-  input.className = 'field';
   input.type = 'text';
   input.maxLength = 200;
   input.spellcheck = false;

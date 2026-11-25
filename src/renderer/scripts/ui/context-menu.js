@@ -1,4 +1,4 @@
-// A glass context menu (UI kit). One open at a time. Keyboard: arrows move,
+// A plain context menu. One open at a time. Keyboard: arrows move,
 // Enter/Space choose, ArrowRight opens a submenu, ArrowLeft/Esc go back,
 // Tab or a click outside closes. Focus returns where it was.
 //
@@ -57,7 +57,7 @@ export function openMenu(items, {
   function openLevel(levelItems, position, depth, focusFirst) {
     closeFrom(depth);
     const el = document.createElement('div');
-    el.className = 'menu glass';
+    el.className = 'menu';
     el.setAttribute('role', 'menu');
     el.setAttribute('aria-label', label);
     el.tabIndex = -1;

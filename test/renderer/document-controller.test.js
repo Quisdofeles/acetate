@@ -148,8 +148,6 @@ test('import copies the .acet into the library as a new project; importing twice
 test('import from the launcher adds the project in the folder shown, without opening it', async () => {
   const { library, controller, control } = await setup({ openNew: false });
   const folderId = await library.createFolder('Clients');
-  const events = [];
-  controller.onActivity((event) => events.push(`${event.kind}:${event.phase}${event.phase === 'end' ? `:${event.ok}` : ''}`));
   control.nextImport = { ok: true, fileName: 'Poster.acet', content: await acetFile() };
   const id = await controller.importFile({ open: false, folderId });
   assert.ok(id);
@@ -158,13 +156,10 @@ test('import from the launcher adds the project in the folder shown, without ope
   assert.equal(library.getProject(id).folderId, folderId);
   assert.equal(library.getProject(id).name, 'Poster');
   assert.equal(Object.keys((await readFromLibrary(library, id)).assets).length, 1, 'with its image');
-  assert.deepEqual(events, ['import:start', 'import:end:true']);
 });
 
 test('dropped .acet files are imported together; a bad one is reported and the rest still land', async () => {
   const { library, controller, log } = await setup({ openNew: false });
-  const events = [];
-  controller.onActivity((event) => events.push(`${event.kind}:${event.phase}`));
   const ids = await controller.importFiles([
     { fileName: 'One.acet', content: await acetFile('One') },
     { fileName: 'Broken.acet', content: '{ nope' },
@@ -173,18 +168,6 @@ test('dropped .acet files are imported together; a bad one is reported and the r
   assert.equal(ids.length, 2);
   assert.deepEqual(library.list().projects.map((p) => p.name).sort(), ['One', 'Two']);
   assert.match(log.dialogs.at(-1).title, /Broken\.acet/);
-  assert.deepEqual(events, ['import:start', 'import:end'], 'one piece of work, start to end');
-});
-
-test('export tells activity listeners when it starts and ends', async () => {
-  const { controller, log } = await setup();
-  addShape(controller);
-  const events = [];
-  controller.onActivity((event) => events.push(event));
-  await controller.exportFile();
-  assert.ok(log.exported['export-token']);
-  assert.deepEqual(events.map((e) => `${e.kind}:${e.phase}`), ['export:start', 'export:end']);
-  assert.equal(events[1].ok, true);
 });
 
 test('importing a bad file shows the reason and leaves the open project alone', async () => {

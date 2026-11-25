@@ -92,100 +92,16 @@
   --space-6: 24px;
   --space-8: 32px;
 
-  --space-5: 20px;
-  --space-7: 28px;
-  --space-10: 40px;
-  --space-12: 48px;
-
   /* Radii */
   --radius-sm: 4px;
   --radius-md: 8px;
   --radius-lg: 14px;
-  --radius-card: 24px; /* big glass cards (Robert's Figma recipe) */
-  --radius-tile: 14px; /* the recipe's 24, scaled for ~200px tiles */
-  --radius-menu: 12px; /* context menu, action bar */
-  --radius-button: 12px;
-  --radius-button-chunky: 14px; /* the dark New button */
-  --radius-field: 9px;
 
   /* Motion */
   --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
-  --ease-out: cubic-bezier(0.2, 0.7, 0.3, 1); /* hover/press: quick, no overshoot */
   --dur-fast: 150ms;
   --dur-base: 220ms;
   --dur-slow: 300ms;
-  --hover-lift: -2px; /* tiles rise this much on hover */
-  --hover-lift-button: -1px;
-  --press-scale: 0.97;
-
-  /* Type roles for labels: mono, uppercase, slightly tracked */
-  --tracking-label: 0.06em;
-  --tracking-film: 0.12em; /* the footer's film-edge codes */
-
-  /* ---- UI kit: glass --------------------------------------------------------
-     Robert's Figma recipe for big cards: radius 24, 1px inside stroke, white
-     60% fill, blur 28, shadows Y8/blur24/-4 at 10% + Y2/blur6 at 6%, rim light
-     Y1 white 70%, mono grain at 4%. The -tile values scale it down. */
-  --glass-fill: rgba(255, 255, 255, 0.6);
-  --glass-fill-tile: rgba(255, 255, 255, 0.68);
-  --glass-fill-menu: rgba(255, 255, 255, 0.72); /* menus float over busy tiles: a little more opaque */
-  --glass-blur: 28px;
-  --glass-blur-tile: 14px;
-  --glass-stroke: rgba(255, 255, 255, 0.85); /* the 1px inside stroke */
-  --glass-rim: rgba(255, 255, 255, 0.7); /* the Y1 rim light along the top */
-  --glass-grain-opacity: 0.04;
-  --glass-grain-size: 128px;
-  --shadow-glass: 0 8px 24px -4px rgba(24, 24, 27, 0.1), 0 2px 6px rgba(24, 24, 27, 0.06);
-  /* Tiles: the reference's soft, wide, low drop shadow. A filter (not a
-     box-shadow) so it follows the folder's tab. */
-  --shadow-tile-filter: drop-shadow(0 12px 14px rgba(24, 24, 27, 0.09)) drop-shadow(0 2px 3px rgba(24, 24, 27, 0.07));
-  --shadow-tile: 0 14px 28px -10px rgba(24, 24, 27, 0.16), 0 2px 6px rgba(24, 24, 27, 0.06);
-
-  /* ---- UI kit: tiles --------------------------------------------------------
-     Tiles are 200×160 art with the name under it (projects) or on the glass
-     (folders, which are 200×144 and sit at the bottom of the art). */
-  --tile-width: 200px; /* keep FOLDER.width in scripts/motion-config.js in step */
-  --tile-height: 160px;
-  --tile-pad: 8px; /* room around the art for the selection plate */
-  --tile-gap-x: 24px;
-  --tile-gap-y: 28px;
-  --tile-radius-plate: 20px;
-
-  /* ---- UI kit: the folder (prompt 07, Robert's recipe) ----------------------
-     Colourful art behind frosted glass. Sizes and shapes are set by
-     scripts/ui/folder.js (applyFolderTokens) from motion-config.js:
-     --folder-scale (200/340), --folder-w/-h, --folder-back-shape and
-     --folder-front-shape (generated paths), card and label sizes. Px values
-     here are DESIGN values for a 340px folder, multiplied by --folder-scale. */
-  /* Patterns behind the glass: only holo foil so far. */
-  --folder-pattern-holo: conic-gradient(from 210deg at 35% 60%, #b8f3ff, #c9b6ff, #ffc2e6, #fff1b8, #b9ffd9, #b8f3ff);
-  --folder-pattern-blur: 5px;
-  --folder-pattern-saturate: 1.1;
-  --folder-glass-tint-top: rgba(255, 255, 255, 0.4);
-  --folder-glass-tint-mid: rgba(255, 255, 255, 0.61); /* at 45% */
-  --folder-glass-tint-bottom: rgba(255, 255, 255, 0.82);
-  --folder-glass-blur: 26px;
-  --folder-glass-saturate: 2.5;
-  --folder-edge: #ffffff; /* the 1px edge stroke, a vertical gradient: */
-  --folder-edge-top-opacity: 1;
-  --folder-edge-bottom-opacity: 0.45;
-  --folder-rim: rgba(255, 255, 255, 0.47); /* rim light, fading out tabH + 28px down */
-  --folder-grain-opacity: 0.05;
-  --folder-grain-size: 128px;
-  --folder-shadow-near: 0 2px 3px rgba(18, 18, 22, 0.195);
-  --folder-shadow-far-y: 14px;
-  --folder-shadow-far-blur: 12px;
-  --folder-shadow-far-color: rgba(18, 18, 22, 0.175);
-  --folder-card-shadow: 0 -4px 12px -6px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(0, 0, 0, 0.04);
-  --folder-mini-width: 36px; /* the folder view's heading */
-
-  /* ---- UI kit: dot grid --------------------------------------------------
-     The live grid is a canvas (scripts/dot-grid/); its numbers are in
-     motion-config.js. These are its colours. */
-  --dot-gap: 20px;
-  --dot-radius: 1px;
-
-  --scrollbar-size: 12px;
 
   /* Colour: light (PLACEHOLDER neutral greys) */
   color-scheme: light;
@@ -193,41 +109,13 @@
   --color-surface: #ffffff;
   --color-surface-raised: #fafafa;
   --color-line: #d4d4d8;
-  --color-line-soft: rgba(24, 24, 27, 0.08);
   --color-line-strong: #a1a1aa;
   --color-text: #18181b;
   --color-text-muted: #71717a;
-  --color-text-faint: #a1a1aa;
-  --color-dot: rgba(24, 24, 27, 0.16);
-  --color-dot-ink: #18181b; /* the live grid's dots (drawn at 20%, brighter when they react) */
-  --color-dot-error: #e5484d; /* the error flicker */
-  --color-dot-accent: #1fa3e8; /* for tinted ripples later (off for now) */
-  --color-card-paper: #ffffff; /* a folder's cards */
-  --color-card-line: rgba(24, 24, 27, 0.08);
-  --color-sheet: #ffffff; /* a loose project's sheet */
-  --color-sheet-edge: rgba(24, 24, 27, 0.06);
-  --color-preview: #ececee; /* placeholder preview inside a sheet */
-  --color-preview-edge: rgba(24, 24, 27, 0.07);
-  --color-selection-plate: rgba(24, 24, 27, 0.06);
-  --color-selection-ring: #3f3f46;
-  --color-focus-ring: #71717a;
-  --color-hover: rgba(24, 24, 27, 0.06); /* menu rows, text buttons */
-  --color-scrollbar: rgba(24, 24, 27, 0.18);
-  --color-scrollbar-hover: rgba(24, 24, 27, 0.32);
-  --color-scrim: rgba(24, 24, 27, 0.14);
-  --color-field: rgba(255, 255, 255, 0.85);
-  --color-button-dark-top: #3a3a40;
-  --color-button-dark-bottom: #0e0e10;
-  --color-button-dark-text: #ffffff;
-  --color-button-dark-muted: rgba(255, 255, 255, 0.55);
-  --color-button-dark-highlight: rgba(255, 255, 255, 0.28);
-  --color-button-dark-edge: rgba(255, 255, 255, 0.06);
-  --shadow-button-dark: 0 8px 16px -6px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.25);
 }
 
-/* Colour: dark (PLACEHOLDER neutral greys, NOT designed yet: they only keep
-   things legible). Follows the OS unless the app later forces a theme with
-   data-theme on <html>. The two blocks must stay identical. */
+/* Colour: dark (PLACEHOLDER neutral greys). Follows the OS unless the app
+   later forces a theme with data-theme on <html>. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
@@ -235,32 +123,9 @@
     --color-surface: #232326;
     --color-surface-raised: #2c2c30;
     --color-line: #3a3a3f;
-    --color-line-soft: rgba(255, 255, 255, 0.08);
     --color-line-strong: #55555c;
     --color-text: #f4f4f5;
     --color-text-muted: #a1a1aa;
-    --color-text-faint: #71717a;
-    --color-dot: rgba(255, 255, 255, 0.12);
-    --color-dot-ink: #f4f4f5;
-    --color-card-paper: #3a3a3f;
-    --color-card-line: rgba(255, 255, 255, 0.08);
-    --color-sheet: #2c2c30;
-    --color-sheet-edge: rgba(255, 255, 255, 0.06);
-    --color-preview: #3a3a3f;
-    --color-preview-edge: rgba(255, 255, 255, 0.06);
-    --color-selection-plate: rgba(255, 255, 255, 0.07);
-    --color-selection-ring: #f4f4f5;
-    --color-focus-ring: #a1a1aa;
-    --color-hover: rgba(255, 255, 255, 0.08);
-    --color-scrollbar: rgba(255, 255, 255, 0.18);
-    --color-scrollbar-hover: rgba(255, 255, 255, 0.32);
-    --color-scrim: rgba(0, 0, 0, 0.4);
-    --color-field: rgba(0, 0, 0, 0.3);
-    --glass-fill: rgba(40, 40, 44, 0.6);
-    --glass-fill-tile: rgba(40, 40, 44, 0.68);
-    --glass-fill-menu: rgba(40, 40, 44, 0.78);
-    --glass-stroke: rgba(255, 255, 255, 0.12);
-    --glass-rim: rgba(255, 255, 255, 0.18);
   }
 }
 
@@ -270,41 +135,18 @@
   --color-surface: #232326;
   --color-surface-raised: #2c2c30;
   --color-line: #3a3a3f;
-  --color-line-soft: rgba(255, 255, 255, 0.08);
   --color-line-strong: #55555c;
   --color-text: #f4f4f5;
   --color-text-muted: #a1a1aa;
-  --color-text-faint: #71717a;
-  --color-dot: rgba(255, 255, 255, 0.12);
-  --color-dot-ink: #f4f4f5;
-  --color-card-paper: #3a3a3f;
-  --color-card-line: rgba(255, 255, 255, 0.08);
-  --color-sheet: #2c2c30;
-  --color-sheet-edge: rgba(255, 255, 255, 0.06);
-  --color-preview: #3a3a3f;
-  --color-preview-edge: rgba(255, 255, 255, 0.06);
-  --color-selection-plate: rgba(255, 255, 255, 0.07);
-  --color-selection-ring: #f4f4f5;
-  --color-focus-ring: #a1a1aa;
-  --color-hover: rgba(255, 255, 255, 0.08);
-  --color-scrollbar: rgba(255, 255, 255, 0.18);
-  --color-scrollbar-hover: rgba(255, 255, 255, 0.32);
-  --color-scrim: rgba(0, 0, 0, 0.4);
-  --color-field: rgba(0, 0, 0, 0.3);
-  --glass-fill: rgba(40, 40, 44, 0.6);
-  --glass-fill-tile: rgba(40, 40, 44, 0.68);
-  --glass-fill-menu: rgba(40, 40, 44, 0.78);
-  --glass-stroke: rgba(255, 255, 255, 0.12);
-  --glass-rim: rgba(255, 255, 255, 0.18);
 }
 
-/* Reduce motion (prompt 07): the reduceMotion setting, or the OS preference
-   when it's "system". app.js works that out and sets data-reduce-motion on
-   <html>. Near zero rather than 0 so transitionend/animationend still fire. */
-:root[data-reduce-motion="true"] {
-  --dur-fast: 0.01ms;
-  --dur-base: 0.01ms;
-  --dur-slow: 0.01ms;
+/* Near zero rather than 0 so transitionend/animationend events still fire. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0.01ms;
+    --dur-base: 0.01ms;
+    --dur-slow: 0.01ms;
+  }
 }
 
 /* ---- Type roles: use these classes rather than re-stating the tokens ---- */
@@ -331,13 +173,4 @@
 /* Numbers that need to line up, in the UI font. */
 .tabular {
   font-variant-numeric: tabular-nums;
-}
-
-/* Small mono labels: section names, tile details, the header line. */
-.label {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: var(--text-2xs);
-  letter-spacing: var(--tracking-label);
-  text-transform: uppercase;
 }
